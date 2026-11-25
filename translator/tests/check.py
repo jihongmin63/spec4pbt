@@ -2,6 +2,7 @@
 """Compile permanent AL-to-Coq suites and complete specifications in ignored runs."""
 from __future__ import annotations
 import argparse
+from concurrent.futures import ThreadPoolExecutor, wait
 import json
 from pathlib import Path
 import shutil
@@ -238,15 +239,15 @@ def all_suites(backend=None):
             return {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
                     for path in sorted(files)}
         fixed_publications = publication_hashes()
-        executable, _ = prepare_backend(run, backend)
         names = ['runtime', 'frontend', 'data', 'expressions', 'lowering', 'inductive', 'builtin-p4', 'builtin-wasm']
-        for name in names:
+
+        def suite(name, executable):
             command = ['python3', '-B', ROOT / 'translator/tests/check.py', '--suite', name]
             if name not in ['runtime', 'builtin-p4']:
                 command += ['--backend', executable]
             run.execute(command, f'suites/{name}.log')
-        checked = {}
-        for name in ['p4', 'wasm']:
+
+        def full(name):
             log = run.execute(['python3', '-B', ROOT / 'scripts/translate.py', '--profile', name,
                                '--check', '--no-publish'], f'full/{name}.log')
             prefix = 'Coq source evidence: '
@@ -259,7 +260,21 @@ def all_suites(backend=None):
             manifest = json.loads((source.parent / 'manifest.json').read_text())
             if manifest.get('status') != 'checked' or manifest.get('coq_compiled') is not True:
                 raise RuntimeError(f'{name}: full Coq translation/compilation did not complete')
-            checked[name] = source
+            return source
+
+        # Every suite and full translation uses its own run directory, and the
+        # shared backend is only executed, so they run concurrently; the full
+        # P4 compilation bounds the wall time, so the full translations, which
+        # build their own backends, start first. Every job finishes before
+        # errors are raised so each log is complete.
+        with ThreadPoolExecutor(max_workers=len(names) + 2) as pool:
+            fulls = {name: pool.submit(full, name) for name in ['p4', 'wasm']}
+            executable, _ = prepare_backend(run, backend)
+            suites = [pool.submit(suite, name, executable) for name in names]
+            wait([*fulls.values(), *suites])
+        for job in suites:
+            job.result()
+        checked = {name: job.result() for name, job in fulls.items()}
         run.report['full_specifications'] = {name: str(path) for name, path in checked.items()}
         both = run.path / 'BothSpecifications.v'
         both.write_text('From P4Spec Require Import Spec.\nFrom WasmSpec Require Import Spec.\n'

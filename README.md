@@ -140,7 +140,7 @@ python3 scripts/translate.py --profile wasm --check
 
 # After environment changes, or property-tool changes, respectively:
 bash environment/env.sh check
-python3 -B -m unittest discover -s scripts/tests -v
+python3 -B scripts/tests/parallel.py    # or a module/class/test prefix; -j N
 
 # After translator changes:
 python3 -B translator/tests/check.py --suite all
