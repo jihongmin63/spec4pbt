@@ -29,6 +29,10 @@ class TranslationBundle:
     environment_sha256: dict[str, str]
     backend: dict[str, str]
     extern_bindings: dict[str, str]
+    translation_sha256: str
+    source_provenance_sha256: str
+    proof_manifest_sha256: str
+    extern_model_sha256: dict[str, str] | None
 
 
 @dataclass(frozen=True)
@@ -67,6 +71,14 @@ class CaseBundle:
     run: Path
     completeness: str
     provenance: Path
+    trace_sha256: str = ""
+    case_sha256: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.trace_sha256:
+            object.__setattr__(self, "trace_sha256", _sha256(self.trace_data))
+        if not self.case_sha256:
+            object.__setattr__(self, "case_sha256", _sha256(self.case_data))
 
 
 def _sha256(path: Path) -> str:
@@ -126,6 +138,10 @@ def load_translation(root: Path) -> TranslationBundle:
     for name, digest in source["environment_sha256"].items():
         # The recorded worktree may be copied; compare the tracked equivalent.
         _checked(ROOT / name, digest)
+    for name, digest in source["translator_sha256"].items():
+        _checked(ROOT / name, digest)
+    backend = source["backend"]
+    _checked(Path(backend["path"]), backend["sha256"])
     metadata_path = spec_dir / "replay-metadata.json"
     metadata = _json(metadata_path)
     relations = {row["name"]: row for row in metadata["relations"]}
@@ -150,8 +166,21 @@ def load_translation(root: Path) -> TranslationBundle:
                 raise ValueError(f"metadata constructor absent from generated source: {row['name']}")
     return TranslationBundle(root, spec_dir, metadata_path, _sha256(metadata_path),
                              inputs, output_sha256, runtime,
-                             source["environment_sha256"], source["backend"],
-                             translation["extern_bindings"])
+                             source["environment_sha256"], backend,
+                             translation["extern_bindings"],
+                             _sha256(root / "translation.json"),
+                             _sha256(root / "source-provenance.json"),
+                             _sha256(root / "proof-source-manifest.json"),
+                             translation["extern_model_sha256"])
+
+
+def same_translation(left: TranslationBundle, right: TranslationBundle) -> bool:
+    """Compare immutable translation content independently of its directory."""
+    fields = ("metadata_sha256", "inputs", "output_sha256", "runtime_sha256",
+              "environment_sha256", "backend", "extern_bindings",
+              "translation_sha256", "source_provenance_sha256",
+              "proof_manifest_sha256", "extern_model_sha256")
+    return all(getattr(left, name) == getattr(right, name) for name in fields)
 
 
 def create_run(parent: Path, case_id: str) -> Path:
@@ -194,7 +223,7 @@ def parse_events(rows: list[dict]) -> tuple[ReplayEvent, ...]:
             roots += 1
         elif event.parent not in seen:
             raise ValueError(f"missing, forward, or cyclic parent for event {event.id}")
-        if event.complete is False:
+        if event.complete is not None and event.complete is not True:
             raise ValueError(f"incomplete replay event {event.id}")
         seen.add(event.id)
         events.append(event)
@@ -210,8 +239,10 @@ def import_replay(translation: TranslationBundle, legacy: Path,
         raise ValueError(f"invalid case id: {case_id}")
     legacy = legacy.resolve()
     run = run.resolve()
-    if legacy != translation.root or _inside(run, legacy) or _inside(legacy, run):
+    if _inside(run, legacy) or _inside(legacy, run):
         raise ValueError("legacy evidence and output run must be distinct")
+    if not same_translation(translation, load_translation(legacy)):
+        raise ValueError("legacy evidence differs from fixed translation")
     source = _json(legacy / "source-provenance.json")
     files = source["reused_data_sha256"]
     for name, digest in files.items():
@@ -237,6 +268,10 @@ def import_replay(translation: TranslationBundle, legacy: Path,
     shutil.copy2(events_path, data / "events.json")
     shutil.copy2(trace_path, data / "TraceData.v")
     shutil.copy2(case_path, data / "CaseData.v")
+    for original_path, copy in ((trace_path, data / "TraceData.v"),
+                                (case_path, data / "CaseData.v")):
+        if _sha256(original_path) != _sha256(copy):
+            raise ValueError(f"legacy data changed during import: {original_path}")
     completeness = ("legacy-completeness-unrecorded" if any(e.complete is None for e in events)
                     else "complete")
     provenance = run / "provenance.json"

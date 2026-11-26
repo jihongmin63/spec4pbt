@@ -132,6 +132,29 @@ python3 -B -m scripts.property.rocq
 python3 -B -m scripts.property.rocq --candidate-helper
 ```
 
+## Concrete P4 Program_ok proofs
+
+The standalone `program_proof` workflow proves a concrete `Program_ok` execution
+against a fixed generated P4 relation bundle. Replay import rebuilds the proof
+from recorded values and events; a new P4 run collects its own baseline and
+instrumented trace. Both routes compile the full specification and proof from
+source, check for assumptions, and run `coqchk` before reporting `proven`.
+
+```sh
+python3 -B -m scripts.property.program_proof from-replay \
+  --translation _opam-testing-theorems/checks/program-replay-final.2spi39mx \
+  --case basic_routing
+python3 -B -m scripts.property.program_proof from-p4 \
+  --translation _opam-testing-theorems/checks/program-replay-final.2spi39mx \
+  --input scripts/tests/fixtures/program_proof/enum_alias.p4 \
+  --include /path/to/pinned/p4include --case enum_alias
+```
+
+Each invocation creates a new ignored `_opam-testing-theorems/checks/program-proof.*`
+directory with source snapshots, logs, provenance, proof sources, and `result.json`.
+`incomplete` means collection, proof, or kernel verification did not finish;
+`rejected` means input or source evidence failed validation. Only `proven` exits 0.
+
 ## Translation and maintenance
 
 ```sh

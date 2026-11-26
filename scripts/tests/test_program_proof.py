@@ -1,8 +1,11 @@
 """Regression tests for replay evidence and the program proof workflow."""
 
 from pathlib import Path
+from dataclasses import replace
 import json
+import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 
@@ -12,9 +15,32 @@ from scripts.property.program_proof import evidence
 ROOT = Path(__file__).resolve().parents[2]
 STATE = ROOT / "_opam-testing-theorems"
 EXISTING = STATE / "checks/program-replay-final.2spi39mx"
+COQ_ENV = Path(os.environ.get("PROGRAM_PROOF_COQ_ENV", ROOT / "environment/env.sh"))
+
+
+def coq_command(action, source, proof=None):
+    flags = ["-Q", str(EXISTING / "support"), "ALCoq",
+             "-Q", str(EXISTING / "spec"), "P4Spec"]
+    if proof is not None:
+        flags += ["-Q", str(proof), "Replay"]
+    return ["bash", str(COQ_ENV), action, "-q", *flags, str(source)]
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_separate_matching_legacy_bundle_is_imported(self):
+        translation = evidence.load_translation(EXISTING)
+        with tempfile.TemporaryDirectory(dir=STATE / "checks") as tmp:
+            legacy = Path(tmp)
+            for name in ("translation.json", "source-provenance.json",
+                         "proof-source-manifest.json", "result.json"):
+                shutil.copy2(EXISTING / name, legacy / name)
+            for name in ("spec", "support"):
+                (legacy / name).symlink_to(EXISTING / name, target_is_directory=True)
+            run = evidence.create_run(STATE / "checks", "separate_legacy")
+            case = evidence.import_replay(translation, legacy, "separate_legacy", run)
+            self.assertEqual(case.translation.root, EXISTING)
+            self.assertEqual(case.goal.final_fresh, 46)
+
     def test_legacy_root_is_program_ok_0_to_46(self):
         translation = evidence.load_translation(EXISTING)
         run = evidence.create_run(STATE / "checks", "basic_routing")
@@ -47,6 +73,28 @@ class EvidenceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "hash"):
                 evidence.load_translation(root)
 
+    def test_changed_translator_or_backend_provenance_rejected(self):
+        with tempfile.TemporaryDirectory(dir=STATE / "checks") as tmp:
+            root = Path(tmp)
+            for name in ("translation.json", "source-provenance.json",
+                         "proof-source-manifest.json"):
+                shutil.copy2(EXISTING / name, root / name)
+            for name in ("spec", "support"):
+                (root / name).symlink_to(EXISTING / name, target_is_directory=True)
+            provenance = root / "source-provenance.json"
+            original = json.loads(provenance.read_text())
+            changed = json.loads(provenance.read_text())
+            first = next(iter(changed["translator_sha256"]))
+            changed["translator_sha256"][first] = "0" * 64
+            provenance.write_text(json.dumps(changed))
+            with self.assertRaisesRegex(ValueError, "source hash mismatch"):
+                evidence.load_translation(root)
+            changed = json.loads(json.dumps(original))
+            changed["backend"]["sha256"] = "0" * 64
+            provenance.write_text(json.dumps(changed))
+            with self.assertRaisesRegex(ValueError, "source hash mismatch"):
+                evidence.load_translation(root)
+
     def test_broken_event_parent_rejected(self):
         rows = [
             {"id": 1, "parent": 0, "kind": "rel", "source": "Program_ok",
@@ -59,12 +107,446 @@ class EvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "parent"):
             evidence.parse_events(rows)
 
+    def test_non_boolean_completeness_is_rejected(self):
+        rows = [{"id": 1, "parent": 0, "kind": "rel", "source": "Program_ok",
+                 "target": "g_p4_rel_Program_x5f_ok", "location": "", "args": ["tv_1"],
+                 "outcome": "Success (tv_2)", "before": 0, "after": 0,
+                 "complete": "false"}]
+        with self.assertRaisesRegex(ValueError, "incomplete replay event"):
+            evidence.parse_events(rows)
+
     def test_existing_evidence_never_overwritten(self):
         sentinel = EXISTING / "result.json"
         before = sentinel.read_bytes()
         with self.assertRaises(ValueError):
             evidence.create_run(EXISTING, "basic_routing")
         self.assertEqual(sentinel.read_bytes(), before)
+
+
+class ReconstructionTests(unittest.TestCase):
+    def test_fixture_execute_goal_reconstructs_from_subtrace(self):
+        from scripts.property.program_proof import reconstruct
+        fixture = STATE / "checks/program-proof-fixtures/constant"
+        rows = json.loads((fixture / "events.json").read_text())
+        selected = {52}
+        for row in rows:
+            if row["parent"] in selected:
+                selected.add(row["id"])
+        subtree = [{**row, "parent": 0 if row["id"] == 52 else row["parent"]}
+                   for row in rows if row["id"] in selected]
+        run = evidence.create_run(STATE / "checks", "fixture_execute")
+        data = run / "data"
+        data.mkdir()
+        for name in ("TraceData.v", "CaseData.v"):
+            shutil.copy2(fixture / name, data / name)
+        case = evidence.CaseBundle(
+            "fixture_execute", evidence.Goal("g_p4_dec_empty_x5f_typingContext_execute",
+                "", "tv_37", 0, 0, "empty_context_execute"),
+            evidence.load_translation(EXISTING), evidence.parse_events(subtree),
+            data / "TraceData.v", data / "CaseData.v", run, "complete",
+            run / "provenance.json")
+        with self.assertRaisesRegex(ValueError, "public proof goal"):
+            reconstruct.emit_case(case, run)
+        sources = reconstruct.emit_case(case, run, fixture_goal=True)
+        flags = ["-Q", str(EXISTING / "support"), "ALCoq",
+                 "-Q", str(EXISTING / "spec"), "P4Spec",
+                 "-Q", str(run / "proof"), "Replay"]
+        for path in sources.sources:
+            result = subprocess.run(["bash", str(COQ_ENV), "coqc", "-q", *flags,
+                                     str(path)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, f"{path}: {result.stderr}")
+        self.assertIn("Closed under the global context", result.stdout)
+
+    def test_collected_data_change_is_rejected_before_proof(self):
+        from scripts.property.program_proof import reconstruct
+        translation = evidence.load_translation(EXISTING)
+        fixture = STATE / "checks/program-proof-fixtures/constant"
+        run = evidence.create_run(STATE / "checks", "mutated_data")
+        data = run / "data"
+        data.mkdir()
+        for name in ("TraceData.v", "CaseData.v"):
+            shutil.copy2(fixture / name, data / name)
+        case = evidence.CaseBundle(
+            "mutated_data", evidence.Goal("g_p4_rel_Program_x5f_ok_execute",
+                "case_input", "case_expected", 0, 0, "mutated_data_Program_ok"),
+            translation, evidence.parse_events(json.loads((fixture / "events.json").read_text())),
+            data / "TraceData.v", data / "CaseData.v", run, "complete",
+            run / "provenance.json")
+        (data / "CaseData.v").write_text((data / "CaseData.v").read_text() + "\n")
+        with self.assertRaisesRegex(ValueError, "collected data hash changed"):
+            reconstruct.emit_case(case, run)
+
+    def _compile_existing_fixture(self, fixture_name, proof_name):
+        fixture = STATE / "checks/program-proof-determinism-fixtures" / fixture_name
+        source = fixture / "spec" / (proof_name + ".v")
+        command = ["bash", str(COQ_ENV), "coqc", "-q",
+                   "-Q", str(fixture / "support"), "ALCoq",
+                   "-Q", str(fixture / "spec"), "P4Spec", str(source)]
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        count = source.read_text().count("Print Assumptions ")
+        self.assertEqual(result.stdout.count("Closed under the global context"), count)
+        return fixture, command
+
+    def test_later_unmatch_preserves_fresh(self):
+        fixture, command = self._compile_existing_fixture("fresh_det", "FreshDet")
+        wrong = (fixture / "spec/FreshDet.v").read_text().replace(
+            "next_fresh := 2", "next_fresh := 1")
+        with tempfile.TemporaryDirectory(dir=STATE / "checks") as tmp:
+            path = Path(tmp) / "WrongFresh.v"
+            path.write_text(wrong)
+            command[-1] = str(path)
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Error:", result.stderr)
+
+    def test_same_value_second_success_is_error(self):
+        self._compile_existing_fixture("policies", "Policies")
+
+    def test_table_stops_at_first_success(self):
+        self._compile_existing_fixture("table", "Policies")
+
+    def test_program_ok_compose_closes_with_kernel(self):
+        source = ROOT / "translator/proofs/p4/ProgramComposition.v"
+        with tempfile.TemporaryDirectory(dir=STATE / "checks") as tmp:
+            path = Path(tmp) / "ProgramComposition.v"
+            shutil.copy2(source, path)
+            command = coq_command("coqc", path)
+            command[command.index("P4Spec") + 1:command.index(str(path))] = [
+                "-Q", str(path.parent), "ProgramProofSupport"]
+            compiled = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(compiled.returncode, 0, compiled.stderr)
+            self.assertIn("Closed under the global context", compiled.stdout)
+            kernel = subprocess.run([
+                "bash", str(COQ_ENV), "coqchk",
+                "-Q", str(EXISTING / "support"), "ALCoq",
+                "-Q", str(EXISTING / "spec"), "P4Spec",
+                "-Q", str(path.parent), "ProgramProofSupport",
+                "ProgramProofSupport.ProgramComposition"], capture_output=True, text=True)
+            self.assertEqual(kernel.returncode, 0, kernel.stderr)
+            self.assertIn("Modules were successfully checked", kernel.stdout + kernel.stderr)
+
+    def test_constant_case_reconstructs_from_events(self):
+        from scripts.property.program_proof import reconstruct
+        translation = evidence.load_translation(EXISTING)
+        fixture = STATE / "checks/program-proof-fixtures/constant"
+        run = evidence.create_run(STATE / "checks", "constant")
+        data = run / "data"
+        data.mkdir()
+        for name in ["TraceData.v", "CaseData.v", "events.json"]:
+            shutil.copy2(fixture / name, data / name)
+        goal = evidence.Goal("g_p4_rel_Program_x5f_ok_execute", "case_input",
+                             "case_expected", 0, 0, "constant_Program_ok")
+        case = evidence.CaseBundle("constant", goal, translation,
+                                   evidence.parse_events(json.loads((data / "events.json").read_text())),
+                                   data / "TraceData.v", data / "CaseData.v", run,
+                                   "complete", run / "provenance.json")
+        sources = reconstruct.emit_case(case, run)
+        self.assertEqual(sources.theorem_name, "Replay.ProgramProof.constant_Program_ok")
+        self.assertGreater(len(sources.proof_modules), 0)
+        proof = run / "proof"
+        support = run / "proof-support"
+        support.mkdir()
+        shutil.copy2(ROOT / "translator/proofs/p4/ProgramComposition.v",
+                     support / "ProgramComposition.v")
+        flags = ["-Q", str(EXISTING / "support"), "ALCoq",
+                 "-Q", str(EXISTING / "spec"), "P4Spec",
+                 "-Q", str(support), "ProgramProofSupport",
+                 "-Q", str(proof), "Replay"]
+        for path in [support / "ProgramComposition.v", *sources.sources]:
+            result = subprocess.run(["bash", str(COQ_ENV), "coqc", "-q", *flags, str(path)],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, f"{path}: {result.stderr}")
+        self.assertIn("Closed under the global context", result.stdout)
+
+    def test_concrete_retry_sources_compile(self):
+        from scripts.property.program_proof import reconstruct
+        translation = evidence.load_translation(EXISTING)
+        fixture = STATE / "checks/program-proof-fixtures/constant"
+        run = evidence.create_run(STATE / "checks", "concrete_retry")
+        data = run / "data"
+        data.mkdir()
+        for name in ("TraceData.v", "CaseData.v"):
+            shutil.copy2(fixture / name, data / name)
+        case = evidence.CaseBundle(
+            "concrete_retry", evidence.Goal("g_p4_rel_Program_x5f_ok_execute",
+                "case_input", "case_expected", 0, 0, "concrete_retry_Program_ok"),
+            translation, evidence.parse_events(json.loads((fixture / "events.json").read_text())),
+            data / "TraceData.v", data / "CaseData.v", run, "complete",
+            run / "provenance.json")
+        initial = reconstruct.emit_case(case, run)
+        self.assertIn("forall st", initial.proof_modules[0].read_text())
+        sources = reconstruct.emit_case(case, run, concrete_stable=True,
+                                        replace_existing=True)
+        self.assertNotIn("forall st", sources.proof_modules[0].read_text())
+        flags = ["-Q", str(EXISTING / "support"), "ALCoq",
+                 "-Q", str(EXISTING / "spec"), "P4Spec",
+                 "-Q", str(run / "proof"), "Replay"]
+        for path in sources.sources[:-1]:
+            result = subprocess.run(["bash", str(COQ_ENV), "coqc", "-q", *flags,
+                                     str(path)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, f"{path}: {result.stderr}")
+
+    def test_missing_later_branch_does_not_prove(self):
+        from scripts.property.program_proof import reconstruct
+        translation = evidence.load_translation(EXISTING)
+        fixture = STATE / "checks/program-proof-fixtures/constant"
+        rows = json.loads((fixture / "events.json").read_text())
+        removed = {32}
+        for row in rows:
+            if row["parent"] in removed:
+                removed.add(row["id"])
+        rows = [row for row in rows if row["id"] not in removed]
+        run = evidence.create_run(STATE / "checks", "missing_later_branch")
+        data = run / "data"
+        data.mkdir()
+        for name in ("TraceData.v", "CaseData.v"):
+            shutil.copy2(fixture / name, data / name)
+        goal = evidence.Goal("g_p4_rel_Program_x5f_ok_execute", "case_input",
+                             "case_expected", 0, 0, "missing_later_branch_Program_ok")
+        case = evidence.CaseBundle("missing_later_branch", goal, translation,
+                                   evidence.parse_events(rows), data / "TraceData.v",
+                                   data / "CaseData.v", run, "complete",
+                                   run / "provenance.json")
+        sources = reconstruct.emit_case(case, run)
+        flags = ["-Q", str(EXISTING / "support"), "ALCoq",
+                 "-Q", str(EXISTING / "spec"), "P4Spec",
+                 "-Q", str(run / "proof"), "Replay"]
+        for path in sources.sources[:4]:
+            result = subprocess.run(["bash", str(COQ_ENV), "coqc", "-q", *flags,
+                                     str(path)], capture_output=True, text=True)
+            if path == sources.proof_modules[0]:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Error:", result.stderr)
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class VerificationTests(unittest.TestCase):
+    def test_unbound_external_not_proven(self):
+        fixture = STATE / "checks/program-proof-determinism-fixtures/boundaries"
+        with tempfile.TemporaryDirectory(dir=STATE / "checks") as tmp:
+            source = Path(tmp) / "UnboundExternal.v"
+            source.write_text(
+                "From ALCoq Require Import Execution Values.\n"
+                "From P4Spec.Generated Require Import References InductiveRelations_0000.\n"
+                "Lemma unbound_external_cannot_succeed "
+                "(r : FunctionRef nat nat) (s t : State) : "
+                "~ R_apply nat nat r 0 s (Success 7) t.\n"
+                "Proof. intro H; inversion H. Qed.\n"
+                "Print Assumptions unbound_external_cannot_succeed.\n")
+            command = ["bash", str(COQ_ENV), "coqc", "-q",
+                       "-Q", str(fixture / "support"), "ALCoq",
+                       "-Q", str(fixture / "spec"), "P4Spec", str(source)]
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Closed under the global context", result.stdout)
+
+    def test_changed_generated_source_identity_rejected(self):
+        from scripts.property.program_proof import verify
+        case, sources = self._case(0)
+        altered = replace(case.translation,
+                          output_sha256={**case.translation.output_sha256,
+                                         "Generated/Types_0000.v": "0" * 64})
+        case = replace(case, translation=altered)
+        result = verify.verify_case(case, sources, case.run, timeout=600)
+        self.assertEqual(result.status, "rejected")
+        self.assertIn("fixed translation changed", result.reason)
+
+    def _case(self, final_fresh):
+        from scripts.property.program_proof import reconstruct
+        translation = evidence.load_translation(EXISTING)
+        fixture = STATE / "checks/program-proof-fixtures/constant"
+        run = evidence.create_run(STATE / "checks", "constant_verify")
+        data = run / "data"
+        data.mkdir()
+        for name in ["TraceData.v", "CaseData.v", "events.json"]:
+            shutil.copy2(fixture / name, data / name)
+        goal = evidence.Goal("g_p4_rel_Program_x5f_ok_execute", "case_input",
+                             "case_expected", 0, final_fresh, "constant_Program_ok")
+        case = evidence.CaseBundle("constant_verify", goal, translation,
+                evidence.parse_events(json.loads((data / "events.json").read_text())),
+                data / "TraceData.v", data / "CaseData.v", run, "complete",
+                run / "provenance.json")
+        return case, reconstruct.emit_case(case, run)
+
+    def test_constant_full_verification(self):
+        from scripts.property.program_proof import verify
+        case, sources = self._case(0)
+        result = verify.verify_case(case, sources, case.run, timeout=600)
+        self.assertEqual(result.status, "proven", result.reason)
+        self.assertTrue(result.assumptions_closed)
+        self.assertTrue(result.coqchk_passed)
+        self.assertIn("Modules were successfully checked",
+                      (case.run / "logs/coqchk.log").read_text())
+
+    def test_wrong_expected_state_not_proven(self):
+        from scripts.property.program_proof import verify
+        case, sources = self._case(1)
+        result = verify.verify_case(case, sources, case.run, timeout=600)
+        self.assertEqual(result.status, "incomplete")
+        self.assertFalse(result.coqchk_passed)
+        self.assertNotEqual(result.phase, "complete")
+
+    def test_timeout_stays_incomplete(self):
+        from scripts.property.program_proof import verify
+        with tempfile.TemporaryDirectory(dir=STATE / "checks") as tmp:
+            directory = Path(tmp)
+            pid_file = directory / "child.pid"
+            code = ("import subprocess,pathlib; "
+                    "p=subprocess.Popen(['sleep','60']); "
+                    f"pathlib.Path({str(pid_file)!r}).write_text(str(p.pid)); p.wait()")
+            result = verify.run_command(["python3", "-c", code], directory,
+                                        directory / "timeout.log", timeout=1)
+            self.assertTrue(result.timed_out)
+            if pid_file.exists():
+                child = Path("/proc") / pid_file.read_text() / "stat"
+                if child.exists():
+                    self.assertEqual(child.read_text().split()[2], "Z")
+
+
+class NativeTests(unittest.TestCase):
+    def test_baseline_recording_agree(self):
+        from scripts.property.program_proof import native
+        translation = evidence.load_translation(EXISTING)
+        input_file = ROOT / "scripts/tests/fixtures/program_proof/constant.p4"
+        run = evidence.create_run(STATE / "checks", "constant_native")
+        case = native.collect_case(translation, input_file, (), "constant_native", run, 600)
+        self.assertEqual((case.goal.initial_fresh, case.goal.final_fresh), (0, 0))
+        self.assertTrue(all(event.complete for event in case.events))
+        comparison = json.loads((run / "native/comparison.json").read_text())
+        self.assertTrue(comparison["same_input_ast"])
+        self.assertTrue(comparison["same_output_ir"])
+        self.assertTrue(comparison["same_fresh"])
+        metadata = json.loads(translation.metadata_path.read_text())
+        keys = {(row["call"], row["id"], row["location"])
+                for row in metadata["branches"]}
+        self.assertTrue(all((event.target, event.source, event.location) in keys
+                            for event in case.events if event.kind in ("rule", "clause")))
+        self.assertTrue((run / "native/recording/logs/recording-patch.log").is_file())
+
+    def test_two_paths_do_not_reuse_basic_routing_input(self):
+        from scripts.property.program_proof import native
+        translation = evidence.load_translation(EXISTING)
+        fixture = ROOT / "scripts/tests/fixtures/program_proof"
+        constant_run = evidence.create_run(STATE / "checks", "constant_paths")
+        enum_run = evidence.create_run(STATE / "checks", "enum_paths")
+        constant = native.collect_case(translation, fixture / "constant.p4", (),
+                                       "constant_paths", constant_run, 600)
+        enum = native.collect_case(translation, fixture / "enum_alias.p4",
+                                   (Path("/workspace/spec4pbt/_opam-testing-theorems/"
+                                         "p4-trace-spike-20261125T064255Z/cases/p4include"),),
+                                   "enum_paths", enum_run, 600)
+        self.assertNotEqual(constant.case_data.read_bytes(), enum.case_data.read_bytes())
+        self.assertNotEqual(constant.events[0].args, enum.events[0].args)
+        self.assertNotEqual(constant.goal.theorem_name, enum.goal.theorem_name)
+
+    def test_quoted_sibling_include_snapshot(self):
+        from scripts.property.program_proof import native
+        fixture = ROOT / "scripts/tests/fixtures/program_proof/local_include"
+        run = evidence.create_run(STATE / "checks", "sibling")
+        staged = native.snapshot_input(fixture / "main.p4", (), run)
+        self.assertEqual((staged.input_path.parent / "defs.p4").read_bytes(),
+                         (fixture / "defs.p4").read_bytes())
+        self.assertIn("typedef bit<8> Byte;", (staged.input_path.parent / "defs.p4").read_text())
+        provenance = json.loads(staged.provenance.read_text())
+        self.assertEqual(len(provenance["files"]), 2)
+        translation = evidence.load_translation(EXISTING)
+        collected = native.collect_case(translation, fixture / "main.p4", (),
+                                        "sibling", evidence.create_run(STATE / "checks", "sibling_native"),
+                                        600)
+        comparison = json.loads((collected.run / "native/comparison.json").read_text())
+        self.assertTrue(comparison["same_input_ast"])
+        self.assertTrue(comparison["same_output_ir"])
+
+    def test_unsupported_preprocessor_path_is_incomplete(self):
+        from scripts.property.program_proof import native
+        translation = evidence.load_translation(EXISTING)
+        with tempfile.TemporaryDirectory(prefix="path with space ", dir=STATE / "checks") as tmp:
+            input_file = Path(tmp) / "constant.p4"
+            input_file.write_text("const bit<8> x = 8w1;\n")
+            run = evidence.create_run(STATE / "checks", "path_space")
+            with self.assertRaisesRegex(native.IncompleteError, "unsupported-preprocessor-path"):
+                native.collect_case(translation, input_file, (), "path_space", run, 600)
+
+    def test_parent_relative_include_keeps_layout(self):
+        from scripts.property.program_proof import native
+        with tempfile.TemporaryDirectory(prefix="parent_include_", dir=STATE / "checks") as tmp:
+            root = Path(tmp)
+            (root / "sub").mkdir()
+            (root / "defs.p4").write_text("typedef bit<8> Byte;\n")
+            (root / "sub/main.p4").write_text(
+                '#include "../defs.p4"\nconst Byte x = 8w1;\n')
+            run = evidence.create_run(STATE / "checks", "parent_include")
+            staged = native.snapshot_input(root / "sub/main.p4", (), run)
+            self.assertEqual(staged.input_path.read_bytes(),
+                             (root / "sub/main.p4").read_bytes())
+            self.assertEqual((staged.input_path.parent.parent / "defs.p4").read_bytes(),
+                             (root / "defs.p4").read_bytes())
+
+    def test_include_order_selects_one_same_named_dependency(self):
+        from scripts.property.program_proof import native
+        with tempfile.TemporaryDirectory(prefix="include_order_", dir=STATE / "checks") as tmp:
+            root = Path(tmp)
+            for name, content in (("first", "typedef bit<8> Byte;\n"),
+                                  ("second", "typedef bit<16> Byte;\n")):
+                (root / name).mkdir()
+                (root / name / "defs.p4").write_text(content)
+            (root / "main.p4").write_text(
+                '#include <defs.p4>\nconst Byte x = 8w1;\n')
+            run = evidence.create_run(STATE / "checks", "include_order")
+            staged = native.snapshot_input(root / "main.p4",
+                                           (root / "second", root / "first"), run)
+            self.assertEqual((staged.include_dirs[0] / "defs.p4").read_text(),
+                             "typedef bit<16> Byte;\n")
+            self.assertFalse((staged.include_dirs[1] / "defs.p4").exists())
+            provenance = json.loads(staged.provenance.read_text())
+            self.assertEqual(provenance["include_order"],
+                             [str(root / "second"), str(root / "first")])
+
+    def test_missing_include_is_rejected(self):
+        from scripts.property.program_proof import native
+        with tempfile.TemporaryDirectory(prefix="missing_include_", dir=STATE / "checks") as tmp:
+            input_file = Path(tmp) / "main.p4"
+            input_file.write_text('#include "absent.p4"\n')
+            run = evidence.create_run(STATE / "checks", "missing_include")
+            with self.assertRaisesRegex(ValueError, "missing include dependency"):
+                native.snapshot_input(input_file, (), run)
+
+    def test_dependency_scan_timeout_is_incomplete(self):
+        from unittest.mock import patch
+        from scripts.property.program_proof import native
+        run = evidence.create_run(STATE / "checks", "slow_preprocessor")
+        input_file = ROOT / "scripts/tests/fixtures/program_proof/constant.p4"
+        with patch("scripts.property.program_proof.native.subprocess.run",
+                   side_effect=subprocess.TimeoutExpired(["cc", "-M"], 1)):
+            with self.assertRaisesRegex(native.IncompleteError,
+                                        "timeout: include dependency scan"):
+                native.snapshot_input(input_file, (), run, timeout=1)
+
+
+class CLITests(unittest.TestCase):
+    def test_help_exposes_two_explicit_paths(self):
+        result = subprocess.run(["python3", "-B", "-m", "scripts.property.program_proof",
+                                 "--help"], cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("from-replay", result.stdout)
+        self.assertIn("from-p4", result.stdout)
+
+    def test_unsupported_path_reports_incomplete(self):
+        with tempfile.TemporaryDirectory(prefix="path with space ", dir=STATE / "checks") as tmp:
+            input_file = Path(tmp) / "constant.p4"
+            input_file.write_text("const bit<8> x = 8w1;\n")
+            result = subprocess.run([
+                "python3", "-B", "-m", "scripts.property.program_proof", "from-p4",
+                "--translation", str(EXISTING), "--input", str(input_file),
+                "--case", "unsupported_path", "--timeout", "600"],
+                cwd=ROOT, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["status"], "incomplete")
+            self.assertIn("unsupported-preprocessor-path", report["reason"])
+            self.assertTrue(Path(report["evidence_dir"], "result.json").is_file())
 
 
 if __name__ == "__main__":

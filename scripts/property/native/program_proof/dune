@@ -1,0 +1,1 @@
+(executable (name probe) (modules probe replay_data coq_ir context data emit_data) (libraries p4spectec pass lang domain util runtime interface p4 diagnostic yojson unix interp))
