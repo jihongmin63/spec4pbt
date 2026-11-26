@@ -1,0 +1,253 @@
+"""Validate fixed translation and replay data before constructing Coq proofs."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[3]
+STATE = ROOT / "_opam-testing-theorems"
+CASE_ID = re.compile(r"[A-Za-z][A-Za-z0-9_]*\Z")
+
+
+@dataclass(frozen=True)
+class TranslationBundle:
+    root: Path
+    spec_dir: Path
+    metadata_path: Path
+    metadata_sha256: str
+    inputs: tuple[tuple[Path, str], ...]
+    output_sha256: dict[str, str]
+    runtime_sha256: dict[str, str]
+    environment_sha256: dict[str, str]
+    backend: dict[str, str]
+    extern_bindings: dict[str, str]
+
+
+@dataclass(frozen=True)
+class Goal:
+    entry_relation: str
+    input_term: str
+    expected_term: str
+    initial_fresh: int
+    final_fresh: int
+    theorem_name: str
+
+
+@dataclass(frozen=True)
+class ReplayEvent:
+    id: int
+    parent: int
+    kind: str
+    target: str
+    source: str
+    location: str
+    args: tuple[str, ...]
+    outcome: str
+    before: int
+    after: int
+    complete: bool | None
+
+
+@dataclass(frozen=True)
+class CaseBundle:
+    case_id: str
+    goal: Goal
+    translation: TranslationBundle
+    events: tuple[ReplayEvent, ...]
+    trace_data: Path
+    case_data: Path
+    run: Path
+    completeness: str
+    provenance: Path
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _checked(path: Path, digest: str) -> Path:
+    if not path.is_file() or _sha256(path) != digest:
+        raise ValueError(f"source hash mismatch: {path}")
+    return path
+
+
+def _json(path: Path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        raise ValueError(f"invalid evidence: {path}: {error}") from error
+
+
+def _inside(path: Path, ancestor: Path) -> bool:
+    return path == ancestor or ancestor in path.parents
+
+
+def load_translation(root: Path) -> TranslationBundle:
+    """Read a generated relation bundle and check recorded source identities."""
+    root = root.resolve()
+    translation = _json(root / "translation.json")
+    source = _json(root / "source-provenance.json")
+    proof_sources = _json(root / "proof-source-manifest.json")["source_sha256"]
+    if translation.get("profile") != "p4" or not translation.get("code_generation_complete"):
+        raise ValueError("translation has no completed P4 code generation")
+    spec_dir = root / "spec"
+    output_sha256: dict[str, str] = {}
+    for row in translation["output_files"]:
+        relative = Path(row["path"])
+        if relative.is_absolute() or ".." in relative.parts:
+            raise ValueError(f"unsafe translation output path: {relative}")
+        _checked(spec_dir / relative, row["sha256"])
+        output_sha256[str(relative)] = row["sha256"]
+    inputs = tuple((Path(row["path"]), row["sha256"]) for row in translation["inputs"])
+    if [(str(p), h) for p, h in inputs] != [
+        (row["path"], row["sha256"]) for row in source["input_sources"]
+    ]:
+        raise ValueError("translation input order or hash differs from provenance")
+    for path, digest in inputs:
+        _checked(path, digest)
+    runtime = {
+        name.removeprefix("support/"): digest
+        for name, digest in proof_sources.items() if name.startswith("support/")
+    }
+    for name, digest in runtime.items():
+        _checked(root / "support" / name, digest)
+    for name, digest in source["environment_sha256"].items():
+        # The recorded worktree may be copied; compare the tracked equivalent.
+        _checked(ROOT / name, digest)
+    metadata_path = spec_dir / "replay-metadata.json"
+    metadata = _json(metadata_path)
+    relations = {row["name"]: row for row in metadata["relations"]}
+    if len(relations) != len(metadata["relations"]):
+        raise ValueError("duplicate metadata relation")
+    relation_names: set[str] = set()
+    constructor_lines: dict[str, str] = {}
+    for path in sorted((spec_dir / "Generated").glob("InductiveRelations_*.v")):
+        for line in path.read_text().splitlines():
+            relation = re.match(r"(?:Inductive|with) (\w+) :", line)
+            if relation:
+                relation_names.add(relation[1])
+            constructor = re.match(r"\| (\w+) :", line)
+            if constructor:
+                constructor_lines[constructor[1]] = line
+    for row in metadata["relations"]:
+        if row["name"] not in relation_names:
+            raise ValueError(f"metadata relation absent from generated source: {row['name']}")
+        for constructor in row["constructors"]:
+            name = re.match(r"\| (\w+) :", constructor)
+            if name is None or not constructor_lines.get(name[1], "").startswith(constructor):
+                raise ValueError(f"metadata constructor absent from generated source: {row['name']}")
+    return TranslationBundle(root, spec_dir, metadata_path, _sha256(metadata_path),
+                             inputs, output_sha256, runtime,
+                             source["environment_sha256"], source["backend"],
+                             translation["extern_bindings"])
+
+
+def create_run(parent: Path, case_id: str) -> Path:
+    if not CASE_ID.fullmatch(case_id):
+        raise ValueError(f"invalid case id: {case_id}")
+    parent = parent.resolve()
+    if not _inside(parent, STATE.resolve()) or parent == STATE.resolve():
+        raise ValueError("run parent must be a target-owned ignored directory")
+    if not parent.is_dir():
+        raise ValueError("run parent does not exist")
+    current = parent
+    while current != STATE.resolve():
+        if any((current / name).exists() for name in
+               ("translation.json", "source-provenance.json", "result.json")):
+            raise ValueError("cannot create a run inside existing evidence")
+        current = current.parent
+    ignored = subprocess.run(["git", "check-ignore", "-q", str(parent)],
+                             cwd=ROOT, capture_output=True)
+    if ignored.returncode:
+        raise ValueError("run parent is not ignored")
+    return Path(tempfile.mkdtemp(prefix=f"program-proof.{case_id}.", dir=parent))
+
+
+def parse_events(rows: list[dict]) -> tuple[ReplayEvent, ...]:
+    """Reject malformed traces before proof generation can consume them."""
+    events: list[ReplayEvent] = []
+    seen: set[int] = set()
+    roots = 0
+    for row in rows:
+        try:
+            event = ReplayEvent(row["id"], row["parent"], row["kind"], row["target"],
+                                row["source"], row["location"], tuple(row["args"]),
+                                row["outcome"], row["before"], row["after"],
+                                row.get("complete"))
+        except (KeyError, TypeError) as error:
+            raise ValueError(f"malformed replay event: {error}") from error
+        if not isinstance(event.id, int) or event.id <= 0 or event.id in seen:
+            raise ValueError(f"duplicate or invalid event id: {event.id}")
+        if event.parent == 0:
+            roots += 1
+        elif event.parent not in seen:
+            raise ValueError(f"missing, forward, or cyclic parent for event {event.id}")
+        if event.complete is False:
+            raise ValueError(f"incomplete replay event {event.id}")
+        seen.add(event.id)
+        events.append(event)
+    if roots != 1 or not events or events[0].parent != 0:
+        raise ValueError("replay must have exactly one root")
+    return tuple(events)
+
+
+def import_replay(translation: TranslationBundle, legacy: Path,
+                  case_id: str, run: Path) -> CaseBundle:
+    """Import E/L values and trace without copying any prior proof module."""
+    if not CASE_ID.fullmatch(case_id):
+        raise ValueError(f"invalid case id: {case_id}")
+    legacy = legacy.resolve()
+    run = run.resolve()
+    if legacy != translation.root or _inside(run, legacy) or _inside(legacy, run):
+        raise ValueError("legacy evidence and output run must be distinct")
+    source = _json(legacy / "source-provenance.json")
+    files = source["reused_data_sha256"]
+    for name, digest in files.items():
+        _checked(Path(name), digest)
+    original = Path(source["original_experiment"])
+    events_path = original / "replay-events.json"
+    trace_path = original / "coq/TraceData.v"
+    case_path = original / "coq/CaseData-replay.v"
+    events = parse_events(_json(events_path))
+    root = events[0]
+    old_result = _json(legacy / "result.json")
+    if root.kind != "rel" or root.source != "Program_ok" or root.target != \
+            "g_p4_rel_Program_x5f_ok" or not root.outcome.startswith("Success "):
+        raise ValueError("legacy replay root is not a successful Program_ok call")
+    initial, final = old_result["initial_fresh"], old_result["final_fresh"]
+    if (root.before, root.after) != (initial, final):
+        raise ValueError("legacy root fresh state differs from result")
+    theorem = f"{case_id}_Program_ok"
+    goal = Goal("g_p4_rel_Program_x5f_ok_execute", "case_input", "case_expected",
+                initial, final, theorem)
+    data = run / "data"
+    data.mkdir(exist_ok=False)
+    shutil.copy2(events_path, data / "events.json")
+    shutil.copy2(trace_path, data / "TraceData.v")
+    shutil.copy2(case_path, data / "CaseData.v")
+    completeness = ("legacy-completeness-unrecorded" if any(e.complete is None for e in events)
+                    else "complete")
+    provenance = run / "provenance.json"
+    provenance.write_text(json.dumps({
+        "translation": str(translation.root),
+        "metadata_sha256": translation.metadata_sha256,
+        "legacy": str(legacy),
+        "original_experiment": str(original),
+        "source_sha256": files,
+        "completeness": completeness,
+        "goal": goal.__dict__,
+    }, indent=2) + "\n")
+    return CaseBundle(case_id, goal, translation, events, data / "TraceData.v",
+                      data / "CaseData.v", run, completeness, provenance)
