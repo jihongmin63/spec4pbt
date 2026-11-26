@@ -1,6 +1,8 @@
 open Coq_ir
 
 exception Unsupported of string
+let external_bindings : (string * string) list ref = ref []
+let replay_metadata : Yojson.Safe.t ref = ref (`List [])
 
 type relation = {
   name : string;
@@ -282,6 +284,20 @@ let render ?(normalize_computations = false) ctx bodies =
     let known = List.map (fun (body : body) -> body.call_name) bodies in
     let all = ref [] in
     let computations = ref [] in
+    let branch_keys = ref [] in
+    (* Keep metadata out of constructor patterns: the pinned generator tactic
+       expands string literals during coverage analysis. Bind exact transparent
+       computations only at emission, so clause lowering and fresh-state
+       normalization retain their original premises and constructor numbering. *)
+    let emit path outcome final =
+      let used = identifiers ~generated_only:false
+        (String.concat " " (path.indices @ path.premises @ [outcome; final])) in
+      let keys = List.filter (fun (name, _) -> List.mem name used) !branch_keys in
+      let path = {path with
+        variables = path.variables @ List.map (fun (name, _) -> name, "BranchId") keys;
+        premises = List.map (fun (name, helper) -> helper ^ " tt = " ^ name) keys @ path.premises} in
+      emit path outcome final in
+    let error path err = emit path ("Error " ^ parenthesize err) path.state in
     let normalization_counter = ref 0 in
     let normalized_name prefix =
       incr normalization_counter; prefix ^ string_of_int !normalization_counter in
@@ -343,17 +359,74 @@ let render ?(normalize_computations = false) ctx bodies =
         Data.parameter_name ctx p.Util.Source.it) signature.type_parameters in
       let parameter_values = parameter_values parameters in
       let parameter_binders = parameter_binders parameters in
-      let clauses = match body.action.node with
-        | Alternatives [] -> [{result = body.result; node = Unmatch}]
-        | Alternatives xs -> xs
-        | _ -> [body.action] in
+      let source_branches = match body.selection with
+        | Some selection -> selection.branches @ Option.to_list selection.otherwise
+        | None -> [] in
+      let clauses = match body.selection with
+        | Some _ -> List.map(fun b->b.branch_action)source_branches
+        | None -> [body.action] in
       let count = List.length clauses in
       let inputs = body.parameters in
       let input_types = List.map (fun (b : binding) -> type_string b.typ) inputs in
-      let make_clause index =
-        let suffix = if index = 1 then "_execute" else "_continue_from_" ^ string_of_int index in
-        register (relation (body.call_name ^ suffix) parameters (input_types @ ["State"]) body.result) in
-      let clause_relations = Array.init count (fun i -> make_clause (i + 1)) in
+      let keys = List.mapi (fun index b ->
+        let name = "branch_key_" ^ string_of_int index in
+        let helper = body.call_name ^ "_branch_key_" ^ string_of_int index in
+        let value = "{| branch_name := " ^ Emit_data.quote b.branch_id ^
+          "; branch_location := " ^ Emit_data.quote(Util.Source.string_of_region b.branch_location) ^ " |}" in
+        computations := !computations @ [helper,
+          "Definition " ^ helper ^ " (_ : unit) : BranchId := " ^ value ^ "."];
+        (b.branch_id, b.branch_location), (name, helper)) source_branches in
+      branch_keys := List.map snd keys;
+      let branch_key b = fst (List.assoc (b.branch_id, b.branch_location) keys) in
+      let entry = register (relation (body.call_name ^ "_execute") parameters (input_types @ ["State"]) body.result) in
+      let branch_relation = match body.selection with
+        | None -> entry
+        | Some _ -> register(relation(body.call_name ^ "_branch")parameters(input_types @ ["BranchId";"State"])body.result) in
+      let clause_relations = Array.make count branch_relation in
+      (match body.selection with None -> () | Some selection ->
+        let result_type=type_string body.result in
+        let saved_type="option (BranchId * " ^ parenthesize result_type ^ ")" in
+        let scan=register(relation(body.call_name ^ "_scan")parameters
+          (input_types @ ["list BranchId";saved_type;"State"])body.result) in
+        let args=parameter_values @ List.map variable inputs in
+        let base_variables=parameter_binders @ List.map(fun(b:binding)->variable b,type_string b.typ)inputs in
+        let env=List.map(fun b->b,variable b)inputs in
+        let start="scan_start" and middle="scan_middle" and final="scan_final" in
+        let value="scan_value" and outcome="scan_outcome" and saved="scan_saved" in
+        let branch="scan_branch" and rest="scan_rest" and first="scan_first" and previous="scan_previous" in
+        let bcall b state out last=applied branch_relation.name(args @ [b;state;out;last]) in
+        let scall xs saved state out last=applied scan.name(args @ [xs;saved;state;out;last]) in
+        let path rel extra indices premises={relation=rel;indices=args @ indices;state=start;
+          variables=base_variables @ extra;premises;environment=env} in
+        let out_vars=[outcome,"Outcome " ^ parenthesize result_type;final,"State"] in
+        let keys="[" ^ String.concat "; " (List.map branch_key selection.branches) ^ "]" in
+        emit (path entry ([start,"State"] @ out_vars) [start]
+          [scall keys "None" start outcome final]) outcome final;
+        emit (path scan [start,"State";first,"BranchId";value,result_type]
+          ["[]";"Some (" ^ first ^ ", " ^ value ^ ")";start] []) ("Success " ^ value) start;
+        (match selection.otherwise with
+         | None -> emit(path scan [start,"State"] ["[]";"None";start][])"Unmatch" start
+         | Some fallback -> emit(path scan ([start,"State"] @ out_vars) ["[]";"None";start]
+             [bcall(branch_key fallback)start outcome final])outcome final);
+        let prefix=[start,"State";branch,"BranchId";rest,"list BranchId";middle,"State"] in
+        let cons=branch ^ " :: " ^ rest in
+        emit(path scan (prefix @ [saved,saved_type] @ out_vars) [cons;saved;start]
+          [bcall branch start "Unmatch" middle;scall rest saved middle outcome final])outcome final;
+        let err="scan_error" in
+        emit(path scan (prefix @ [saved,saved_type;err,"ExecutionError"]) [cons;saved;start]
+          [bcall branch start ("Error " ^ err)middle])("Error " ^ err)middle;
+        (match selection.policy with
+         | First_success ->
+            emit(path scan(prefix @ [value,result_type]) [cons;"None";start]
+              [bcall branch start ("Success " ^ value) middle])("Success " ^ value)middle
+         | Deterministic ->
+            emit(path scan(prefix @ [value,result_type] @ out_vars) [cons;"None";start]
+              [bcall branch start ("Success " ^ value) middle;
+               scall rest ("Some (" ^ branch ^ ", " ^ value ^ ")")middle outcome final])outcome final;
+            emit(path scan(prefix @ [first,"BranchId";previous,result_type;value,result_type])
+              [cons;"Some (" ^ first ^ ", " ^ previous ^ ")";start]
+              [bcall branch start ("Success " ^ value) middle])
+              ("Error (InternalErr (Nondeterminism " ^ first ^ " " ^ branch ^ "))")middle));
       let call_index = ref 0 in
       let traverse_index = ref 0 in
       (* Lambda-close each computation over exactly the typed binders that it
@@ -435,8 +508,24 @@ let render ?(normalize_computations = false) ctx bodies =
                     fail in
             alternatives actions
         | Choose chosen_type ->
-            let chosen = fresh "chosen_" in
-            success (add_variable path chosen (type_string chosen_type)) chosen
+            let event=fresh "external_event_" and final=fresh "external_state_" in
+            let args=List.map(fun (b:binding)->expression path {typ=b.typ;term=Variable b.name})body.parameters in
+            let evidence = match List.assoc_opt body.call_name !external_bindings with
+              | Some model -> applied model (parameter_values @ args @ [path.state;event;final])
+              | None -> applied "@UnboundExternal"
+                  [type_string(Product(List.map(fun(b:binding)->b.typ)body.parameters));
+                   type_string chosen_type;Emit_data.quote declaration.source_name;
+                   Render.tuple args;path.state;event;final] in
+            let base=add_premise (add_variable(add_variable path event
+              ("ExternalEvent " ^ parenthesize(type_string chosen_type)))final "State")evidence in
+            let base={base with state=final} in
+            let value=fresh "external_value_" in
+            success (add_premise(add_variable base value(type_string chosen_type))
+              ("import_external " ^ event ^ " = Success " ^ value))value;
+            miss(add_premise base("import_external " ^ event ^ " = Unmatch"));
+            let err=fresh "external_error_" in
+            fail(add_premise(add_variable base err "ExecutionError")
+              ("import_external " ^ event ^ " = Error " ^ err))err
         | Negate inner ->
             compile index live inner path
               (fun path _ -> miss path)
@@ -613,14 +702,16 @@ let render ?(normalize_computations = false) ctx bodies =
             let err = fresh "primitive_error_" in
             let fail_path = add_variable path err "ExecutionError" in
             fail (add_premise fail_path
-              (primitive ^ " = (@Raise Call " ^ result_type ^ " " ^ err ^ ")")) err in
+              (primitive ^ " = (@Raise Call " ^ result_type ^ " " ^ err ^ ")"))
+              ("error_at " ^ Emit_data.quote(Util.Source.string_of_region declaration.location) ^ " " ^ err) in
       Array.iteri (fun i clause ->
         let index = i + 1 in
         call_index := 0;
         traverse_index := 0;
         let relation = clause_relations.(i) in
         let initial_state = fresh "start_" in
-        let indices = parameter_values @ List.map variable inputs @ [initial_state] in
+        let indices = parameter_values @ List.map variable inputs @
+          (match body.selection with None -> [] | Some _ -> [branch_key(List.nth source_branches i)]) @ [initial_state] in
         let variables = parameter_binders @
             List.map (fun (b : binding) -> variable b, type_string b.typ) inputs @
             [initial_state, "State"] in
@@ -628,18 +719,21 @@ let render ?(normalize_computations = false) ctx bodies =
         let path = {relation; indices; state = initial_state; variables;
                     premises = []; environment} in
         let success path value = emit path ("Success " ^ parenthesize value) path.state in
-        let miss path =
-          if index = count then emit path "Unmatch" path.state
-          else let outcome = fresh "outcome_" and final = fresh "final_" in
-            let path = add_variable (add_variable path outcome
-                ("Outcome " ^ parenthesize (type_string body.result))) final "State" in
-            let next = applied clause_relations.(index).name
-                (parameter_values @ List.map variable inputs @ [path.state; outcome; final]) in
-            emit (add_premise path next) outcome final in
+        let miss path = emit path "Unmatch" path.state in
         compile index [] clause path success miss error)
         (Array.of_list clauses);
       () in
     List.iter compiler_body bodies;
+    replay_metadata := `Assoc [
+      "relations", `List(List.map(fun rel->`Assoc[
+        "name",`String rel.name; "parameters",`List(List.map(fun s->`String s)rel.parameters);
+        "constructors",`List(List.map(fun s->`String s)rel.constructors)]) !all);
+      "branches", `List(List.concat_map(fun(body:body)->match body.selection with None->[]|Some selection->
+        List.mapi(fun index b->`Assoc["call",`String body.call_name;"id",`String b.branch_id;
+          "helper",`String(body.call_name ^ "_branch_key_" ^ string_of_int index);
+          "location",`String(Util.Source.string_of_region b.branch_location);
+          "otherwise",`Bool((match selection.otherwise with Some f->f.branch_id=b.branch_id|None->false))])
+          (selection.branches @ Option.to_list selection.otherwise))bodies)];
     let render_relation first item =
       (if first then "Inductive " else "with ") ^ item.name ^ " : " ^
       (if item.parameters = [] && item.extra_quantifiers = [] then "" else

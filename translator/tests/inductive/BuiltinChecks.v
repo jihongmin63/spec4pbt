@@ -3,6 +3,7 @@ From ALCoq Require Import Execution Values.
 From ALCoq.Builtins Require Import P4 Common.
 From P4Spec.Generated Require Import Calls InductiveRelations.
 Import ListNotations.
+From P4Spec Require Import DirectAutomation.
 Open Scope string_scope.
 Set Universe Polymorphism.
 
@@ -42,8 +43,8 @@ Lemma text_direct input s o t :
   g_p4_dec_text_x5f_to_x5f_int_execute input s o t <->
   match parse_integer input with
   | Some value => o = Success value /\ t = s
-  | None => o = Error {| error_kind := HostConversion;
-                         error_detail := "Bigint.of_string" |} /\ t = s
+  | None => o = Error (error_at "@WORKSPACE@/translator/tests/inductive/builtin.watsup:4.1-4.37"
+      (primitive_error (HostKind HostConversion) "Bigint.of_string")) /\ t = s
   end.
 Proof.
   destruct (parse_integer input) as [value|] eqn:parsed; split.

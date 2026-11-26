@@ -148,6 +148,19 @@ python3 -B translator/tests/check.py --suite all
 
 The translator compiles ignored copies before publishing final `.v` sources.
 Use `--check --no-publish` to verify without updating the publication.
+Execution relations model `det=true`: relations and ordinary functions keep the
+first successful value, scan the remaining branches, and report a second success
+as nondeterminism even when the values agree. Every visited branch passes on its
+final fresh count, including branches that unmatch. Tables and internal
+alternatives retain their first-success policy.
+
+The `_execute` arguments are unchanged; proofs that refer to individual
+constructors or the old error record need updating. External calls require an
+explicit Coq model through the backend's `--extern-coq` and `--extern` options;
+an unbound external has no execution evidence. The `determinism` suite (also
+included in `all`) checks these policies and error boundaries against the pinned
+interpreter and closed Coq proofs.
+
 Compilation and native regression tests do not establish a general translator
 semantic-equivalence theorem. Predicate equivalence remains mandatory;
 generator soundness/completeness are outside this experiment's scope.

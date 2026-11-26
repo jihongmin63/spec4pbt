@@ -1,0 +1,41 @@
+syntax typeId = text
+var t : text
+builtin dec $fresh_typeId() : typeId
+extern dec $returned_miss() : nat
+extern dec $returned_abort() : nat
+extern dec $thrown_miss() : nat
+extern dec $host_throw() : nat
+extern dec $callback_extern() : nat
+dec $inner() : nat
+def $inner() = 1
+  -- if t = $fresh_typeId()
+def $inner() = 1
+  -- if t = $fresh_typeId()
+dec $return_case() : nat
+def $return_case() = 7
+def $return_case() = $returned_miss()
+def $return_case() = 9
+  -- if t = $fresh_typeId()
+  -- if false
+dec $abort_case() : nat
+def $abort_case() = 7
+def $abort_case() = $returned_abort()
+def $abort_case() = 9
+  -- if t = $fresh_typeId()
+dec $thrown_case() : nat
+def $thrown_case() = 7
+def $thrown_case() = $thrown_miss()
+def $thrown_case() = 9
+  -- if t = $fresh_typeId()
+dec $host_case() : nat
+def $host_case() = 7
+def $host_case() = $host_throw()
+def $host_case() = 9
+  -- if t = $fresh_typeId()
+dec $callback_case() : nat
+def $callback_case() = 7
+def $callback_case() = $callback_extern()
+extern dec $echo<X>(X) : X
+var n : nat
+dec $poly_case(nat) : nat
+def $poly_case(n) = $echo<nat>(n)

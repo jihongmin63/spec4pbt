@@ -14,6 +14,12 @@ let options = [
   "--input", Arg.String (fun p -> inputs := p :: !inputs), "PATH ordered source input (repeatable)";
   "--output", Arg.Set_string output, "DIR output directory";
   "--manifest", Arg.Set_string manifest_path, "FILE execution manifest";
+  "--extern-coq", Arg.Set_string Emit.external_model_file, "FILE concrete external evidence definitions (Coq)";
+  "--extern", Arg.String (fun binding -> match String.index_opt binding '=' with
+    | None -> raise(Arg.Bad "external binding must be generated_name=Coq_term")
+    | Some i -> let key=String.sub binding 0 i and value=String.sub binding (i+1)(String.length binding-i-1) in
+      if List.mem_assoc key !Inductive_emit.external_bindings then raise(Arg.Bad("duplicate external binding: "^key));
+      Inductive_emit.external_bindings := (key,value)::!Inductive_emit.external_bindings), "NAME=TERM concrete external model";
   "--inventory", Arg.Set inventory, " collect AL inventory only";
   "--data-only", Arg.Set data_only, " generate all AL datatypes and structural support"
   ; "--property-pre", Arg.Set_string property_pre, "NAME build typed property witness plan and temporary relations"
@@ -169,7 +175,11 @@ let run () =
               | Error ds -> diagnostics := ds; 1
               | Ok data -> match Lower_exec.lower context with
                 | Error ds -> diagnostics := ds; 1
-                | Ok bodies -> match Emit.write ~normalize_computations:(!property_pre <> "")
+                | Ok bodies ->
+                  List.iter(fun(name,_)->match Context.String_map.find_opt name context.by_generated_name with
+                    | Some d when d.kind="ExternRelD" || d.kind="ExternDecD" -> ()
+                    | _ -> raise(Input_error(no_region,"external binding is not an extern: " ^ name))) !Inductive_emit.external_bindings;
+                  match Emit.write ~normalize_computations:(!property_pre <> "")
                     ~out_dir:!output context ~data ~bodies with
                   | Error ds -> diagnostics := ds; 1
                   | Ok () ->
@@ -194,6 +204,9 @@ let run () =
   List.iter report !diagnostics;
   write_json !manifest_path (`Assoc ["schema_version", `Int 1;
     "profile", `String !profile_name; "status", `String !status;
+    "execution_policy", `String "deterministic-relations-functions; first-success-tables; evidence-required-externs";
+    "extern_bindings",`Assoc(List.map(fun(k,v)->k,`String v)!Inductive_emit.external_bindings);
+    "extern_model_sha256",(if !Emit.external_model_file="" then `Null else `String(file_sha256 !Emit.external_model_file));
     "frontend_entrypoint", `String "Pass.algo";
     "translation_complete", `Bool false;
     "code_generation_complete", `Bool !generation_complete;

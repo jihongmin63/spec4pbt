@@ -100,7 +100,14 @@ def run(suite: str, backend: Path, run_dir: Path | None = None) -> Path:
             if not checks.is_file():
                 raise FileNotFoundError(f'required permanent Coq fixture is missing: {checks}')
             destination = source / checks.name
-            shutil.copy2(checks, destination)
+            # Generated errors retain frontend source locations. Substitute only the
+            # fixture path in the ignored proof copy so checks remain portable.
+            check_text = checks.read_text()
+            if '@FIXTURE_SOURCE@' in check_text:
+                if len(inputs) != 1:
+                    raise ValueError('source-location checks require one fixture input')
+                check_text = check_text.replace('@FIXTURE_SOURCE@', str(inputs[0]))
+            destination.write_text(check_text)
             case_record['checks'] = {'path': str(checks), 'sha256': hashlib.sha256(checks.read_bytes()).hexdigest()}
             execute(coq + [destination], target / f'{checks.stem}.log')
         case_record['status'] = 'passed'

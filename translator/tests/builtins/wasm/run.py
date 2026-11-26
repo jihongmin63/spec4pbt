@@ -228,7 +228,7 @@ def differential(run,native,files):
     for i,(expr,result,base) in enumerate(zip(expressions,output,bases)):
         assert not result.startswith('ERROR'),(requests[i],result)
         if result=='TRAP':
-            proofs.append(f'Example native_{i:04} : (match {expr} with Error e => Some (error_kind e) | _ => None end) = Some NumericTrap. Proof. vm_compute. reflexivity. Qed.')
+            proofs.append(f'Example native_{i:04} : (match {expr} with Error (HostRaised e) => Some (host_kind e) | _ => None end) = Some NumericTrap. Proof. vm_compute. reflexivity. Qed.')
             continue
         expected=int(result,base)
         if i>=float_count:rhs=f'Success {expected}'

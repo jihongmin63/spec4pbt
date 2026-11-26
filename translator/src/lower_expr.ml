@@ -37,7 +37,7 @@ let lit typ code = {typ;term=Literal code}
 let var (b:binding) = {typ=b.typ;term=Variable b.name}
 let ret (e:expression) = {result=e.typ;node=Return e}
 let primitive typ name args = {typ;term=Primitive(name,args)}
-let error result kind message = {result;node=Error("{| error_kind := " ^ kind ^ "; error_detail := " ^ Emit_data.quote message ^ " |}")}
+let error ?(at=no_region) result kind message = {result;node=Error("error_at " ^ Emit_data.quote(string_of_region at) ^ " (" ^ (match kind with "HostConversion"|"HostInvalidArgument"|"HostAssertion"|"NumericTrap" -> "primitive_error (HostKind " ^ kind ^ ") " | _ -> "primitive_error " ^ kind ^ " ") ^ Emit_data.quote message ^ ")")}
 let guard condition (continuation:action) = {result=continuation.result;node=Bind({name="#guard";typ=Unit},{result=Unit;node=Guard condition},continuation)}
 let bind (name:binding) (left:action) (right:action) = {result=right.result;node=Bind(name,left,right)}
 let local (name:binding) value (right:action) = {result=right.result;node=Local(name,value,right)}
@@ -45,23 +45,23 @@ let counter = ref 0
 let fresh_name () = let n= !counter in incr counter; "#temp" ^ string_of_int n
 let using (left:action) next = let b={name=fresh_name();typ=left.result} in bind b left (next (var b))
 let rec using_all actions next = match actions with []->next [] | a::xs -> using a (fun v->using_all xs (fun vs->next(v::vs)))
-let option_result ?(kind="ALAbort") result option =
+let option_result ?(at=no_region) ?(kind="ALAbort") result option =
   let name=fresh_name() in {result;node=Match(option,["Some " ^ Render.identifier name,ret(lit result (Render.identifier name));
-    "None",error result kind "partial expression failed"])}
-let text_host_check condition (normal:action) =
+    "None",error ~at result kind "partial expression failed"])}
+let text_host_check ~at condition (normal:action) =
   {result=normal.result;node=Match(condition,[
-    "true",error normal.result "HostInvalidArgument" "String.sub / Bytes.sub";
+    "true",error ~at normal.result "HostInvalidArgument" "String.sub / Bytes.sub";
     "false",normal])}
-let slice_result ctx result base start count =
+let slice_result ~at ctx result base start count =
   let text=is_text ctx base.typ in
-  let normal=option_result result (primitive (Option result)
+  let normal=option_result ~at result (primitive (Option result)
     (if text then "slice_text" else "slice_list") [base;start;count]) in
-  if text then text_host_check (primitive Bool "slice_sum_overflows" [start;count]) normal else normal
-let splice_result ctx base start count replacement =
+  if text then text_host_check ~at (primitive Bool "slice_sum_overflows" [start;count]) normal else normal
+let splice_result ~at ctx base start count replacement =
   let text=is_text ctx base.typ in
-  let normal=option_result base.typ (primitive (Option base.typ)
+  let normal=option_result ~at base.typ (primitive (Option base.typ)
     (if text then "splice_text" else "splice_list") [base;start;count;replacement]) in
-  if text then text_host_check (primitive Bool "text_splice_host_error" [start;count;replacement]) normal else normal
+  if text then text_host_check ~at (primitive Bool "text_splice_host_error" [start;count;replacement]) normal else normal
 let source_var_key (id,iters) = id.it ^ String.concat "" (List.map(function Il.List->"*" | Il.Opt->"?")iters)
 let rec iter_variable e = match e.it with
   | Il.VarE id -> Some(id,[])
@@ -74,6 +74,7 @@ let variant ctx t = match (Data.unfold_alias ctx t).it with
   | Il.VarT(id,ts) -> id.it,ts | _->fail t.at "variant" "expected a declared variant/record type"
 let rec lower_exn ctx scope e : action =
   let result=note ctx e in let lower=lower_exn ctx scope in
+  let error = error ~at:e.at and option_result = option_result ~at:e.at in
   match iter_variable e with
   | Some var -> ret(find_variable scope e.at (source_var_key var))
   | None -> match e.it with
@@ -93,9 +94,9 @@ let rec lower_exn ctx scope e : action =
       | [a;b] -> let a=numeric_operand ctx optyp a and b=numeric_operand ctx optyp b in
         let int=optyp=`IntT in
         (match op with
-        | `DivOp | `ModOp -> option_result ~kind:"HostConversion" result (primitive (Option result)
+        | `DivOp | `ModOp -> option_result ~kind:"HostAssertion" result (primitive (Option result)
             (match op,int with `DivOp,false->"divide_nat"|`DivOp,true->"divide_int"|_,false->"remainder_nat"|_->"remainder_int") [a;b])
-        | `PowOp -> error result "ALAbort" "PowOp is rejected by the pinned native numeric evaluator"
+        | `PowOp -> error result "HostAssertion" "PowOp is rejected by the pinned native numeric evaluator"
         | `AddOp when nat_add_one -> ret (primitive result "S" [a])
         | _ -> ret(primitive result (match op with
             | `AndOp->"andb"|`OrOp->"orb"|`ImplOp->"(fun a b => orb (negb a) b)"|`EquivOp->"Bool.eqb"
@@ -129,7 +130,7 @@ let rec lower_exn ctx scope e : action =
   | Il.IdxE(base,index) -> using_all[lower base;lower_index ctx scope index](function[base;index]->
       option_result result(primitive(Option result)(if is_text ctx base.typ then "index_text" else "index_list")[base;index])|_->assert false)
   | Il.SliceE(base,start,count) -> using_all[lower base;lower_index ctx scope start;lower_index ctx scope count](function[base;start;count]->
-      slice_result ctx result base start count|_->assert false)
+      slice_result ~at:e.at ctx result base start count|_->assert false)
   | Il.MemE(element,collection) -> using_all[lower element;lower collection](function[element;collection]->
       ret(primitive Bool ("existsb (equal_value " ^ Emit_data.ops_expr element.typ ^ " " ^ Render.expression element ^ ")")[collection])|_->assert false)
   | Il.MatchE(x,pattern) -> using(lower x)(fun value -> let code = match pattern with
@@ -169,7 +170,7 @@ and lower_index ctx scope expression =
     let within_host_range=primitive Bool "Z.leb"
       [primitive Int "Z.of_nat" [value];lit Int "(4611686018427387903)%Z"] in
     {result=value.typ;node=Match(within_host_range,["true",ret value;
-      "false",error value.typ "HostConversion" "index exceeds the pinned OCaml int range"])})
+      "false",error ~at:expression.at value.typ "HostConversion" "index exceeds the pinned OCaml int range"])})
 and subcheck ctx source check value =
   let raw=(Data.unfold_alias ctx source).it in
   match check with
@@ -222,18 +223,18 @@ and update_path ctx scope base path replacement =
         rebuild {typ=parent_value.typ;term=Constructor(Data.record_constructor ctx name,values)})))
   | Il.IdxP(parent,index) -> walk parent current(fun parent_read rebuild -> using parent_read (fun parent_value ->
       using(lower_index ctx scope index)(fun index_value->
-        let selected=option_result (typ ctx (path.note $ path.at))
+        let selected=option_result ~at:path.at (typ ctx (path.note $ path.at))
           (primitive(Option(typ ctx (path.note $ path.at)))
             (if is_text ctx parent_value.typ then "index_text" else "index_list")[parent_value;index_value]) in
           using selected (fun selected -> finish (ret selected)(fun new_value ->
             let replacement = if is_text ctx parent_value.typ then new_value else
               lit (List new_value.typ) ("[" ^ Render.expression new_value ^ "]") in
-            using(splice_result ctx parent_value index_value (lit Nat "1%nat") replacement)rebuild)))))
+            using(splice_result ~at:path.at ctx parent_value index_value (lit Nat "1%nat") replacement)rebuild)))))
   | Il.SliceP(parent,start,count) -> walk parent current(fun parent_read rebuild -> using parent_read (fun parent_value ->
       using_all[lower_index ctx scope start;lower_index ctx scope count](function
         | [start;count] ->
-            let selected=slice_result ctx (typ ctx (path.note $ path.at)) parent_value start count in
-            finish selected(fun new_value->using(splice_result ctx parent_value start count new_value)rebuild)
+            let selected=slice_result ~at:path.at ctx (typ ctx (path.note $ path.at)) parent_value start count in
+            finish selected(fun new_value->using(splice_result ~at:path.at ctx parent_value start count new_value)rebuild)
         | _->assert false)))
   in walk path base (fun _ rebuild->rebuild replacement)
 and lower_iteration ctx scope result inner kind vars =
@@ -261,13 +262,13 @@ and lower_iteration ctx scope result inner kind vars =
       let first=List.hd collections in
       List.fold_right(fun x rest ->
         let condition=primitive Bool "Nat.eqb"[primitive Nat "List.length"[first];primitive Nat "List.length"[x]] in
-        {result;node=Match(condition,["true",rest;"false",error result "StructureError" "iteration lengths differ"])})(List.tl collections)action
+        {result;node=Match(condition,["true",rest;"false",error ~at:inner.at result "StructureError" "iteration lengths differ"])})(List.tl collections)action
   | Il.Opt ->
       let all_some=Render.tuple(List.map(fun n->"Some " ^ Render.identifier n)pattern_names) in
       let all_none=Render.tuple(List.map(fun _->"None")vars) in
       let present=with_locals(using inner_action(fun value->ret(primitive result "Some"[value]))) in
       {result;node=Match({typ=Product(List.map(fun e->e.typ)collections);term=Tuple collections},
         [all_none,ret(lit result "None");all_some,present] @
-        (if List.length vars>1 then ["_",error result "StructureError" "iteration option shapes differ"] else []))}
+        (if List.length vars>1 then ["_",error ~at:inner.at result "StructureError" "iteration option shapes differ"] else []))}
 
 let lower ctx scope e = try counter:=0;Ok(lower_exn ctx scope e) with Unsupported d | Data.Unsupported d -> Error[d]

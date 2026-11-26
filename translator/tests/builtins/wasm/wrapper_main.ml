@@ -42,9 +42,9 @@ let () =
  ] in
  let proofs=List.map(fun(n,l,r)->"Example "^n^" : ("^l^") = ("^r^"). Proof. vm_compute. reflexivity. Qed.\n")examples in
  let boundary_proofs=
-  "Example wrapper_slice_sum_overflow n : Z.of_nat n = 4611686018427387903%Z -> B_slice_bytes [] n 1%nat = Raise {| error_kind := HostInvalidArgument; error_detail := \"Value_array.sub\" |}.\n"^
+  "Example wrapper_slice_sum_overflow n : Z.of_nat n = 4611686018427387903%Z -> B_slice_bytes [] n 1%nat = Raise (primitive_error (HostKind HostInvalidArgument) \"Value_array.sub\").\n"^
   "Proof. intro H. unfold B_slice_bytes, WasmScalar.slice_bytes. rewrite H. reflexivity. Qed.\n"^
-  "Example wrapper_replace_sum_overflow n : Z.of_nat n = 4611686018427387903%Z -> B_replace_bytes [] n [7%nat] = Raise {| error_kind := HostInvalidArgument; error_detail := \"Value_array.replace_slice\" |}.\n"^
+  "Example wrapper_replace_sum_overflow n : Z.of_nat n = 4611686018427387903%Z -> B_replace_bytes [] n [7%nat] = Raise (primitive_error (HostKind HostInvalidArgument) \"Value_array.replace_slice\").\n"^
   "Proof. intro H. unfold B_replace_bytes, WasmScalar.replace_bytes. rewrite H. reflexivity. Qed.\n" in
  let bad_profile={ctx with Context.profile={name="p4"}} in
  let d=List.hd ds in

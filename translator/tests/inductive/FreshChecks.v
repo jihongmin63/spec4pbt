@@ -2,6 +2,7 @@ From Coq Require Import String Arith.
 From ALCoq Require Import Execution Values.
 From ALCoq.Builtins Require Import P4.
 From P4Spec.Generated Require Import InductiveRelations Relations_0000.
+From P4Spec Require Import DirectAutomation.
 Open Scope string_scope.
 
 Definition state n : State := {| next_fresh := n |}.
@@ -21,13 +22,7 @@ Theorem failed_clause_consumes_fresh n s :
     (Success (String.append "FRESH__" (print_nat (S s))))
     (state (S (S s))).
 Proof.
-  eapply direct_case_8.
-  - apply direct_case_2; reflexivity.
-  - eapply direct_case_13.
-    + reflexivity.
-    + eapply direct_case_24.
-      * apply direct_case_2; reflexivity.
-      * apply direct_case_26.
+  unfold state. direct_construct.
 Qed.
 
 Theorem public_paths_uses_direct n : g_p4_rel_Paths n "FRESH__1".

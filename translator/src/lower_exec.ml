@@ -20,7 +20,7 @@ let rec assign ctx scope pattern value (next:scope -> action) : action =
             (match (Data.definition ctx name).it with Al.TypD(_,_,{it=Il.VariantT [_];_},_)->true|_->false)
         | _->false in
       {result=success.result;node=Match(value,[constructor,success] @
-        (if exhaustive then []else["_",E.error success.result "StructureError" "assignment structure mismatch"]))}
+        (if exhaustive then []else["_",E.error ~at:pattern.at success.result "StructureError" "assignment structure mismatch"]))}
     in
     match pattern.it with
     | Il.TupleE patterns ->
@@ -95,7 +95,7 @@ and prem ctx scope p (next:scope -> action) : action =
       let expressions=Domain.Mixfix.args notation in
       E.using_all(List.map(E.lower_exn ctx scope)expressions)(fun arguments ->
         if List.length arguments<>List.length signature.input_positions then
-          E.error (next scope).result "StructureError" "hold relation argument arity mismatch"
+          E.error ~at:p.at (next scope).result "StructureError" "hold relation argument arity mismatch"
         else let result=shape(List.map(E.typ ctx)signature.output_types) in
           let invoke={result;node=Invoke{target=declaration.generated_name;type_arguments=[];arguments;result}} in
           let invoke=match p.it with Il.IfNotHoldPr _->{result=Unit;node=Negate invoke}|_->invoke in
@@ -126,7 +126,7 @@ and prem ctx scope p (next:scope -> action) : action =
           let first=List.hd collections in
           List.fold_right(fun xs (body:action) ->
             {result=body.result;node=Match(E.primitive Bool "Nat.eqb"[E.primitive Nat "List.length"[first];E.primitive Nat "List.length"[xs]],
-               ["true",body;"false",E.error body.result "StructureError" "premise iteration lengths differ"])}) (List.tl collections)body
+               ["true",body;"false",E.error ~at:p.at body.result "StructureError" "premise iteration lengths differ"])}) (List.tl collections)body
       | Il.Opt ->
           let option_type=Option element_type in
           let options={typ=Product(List.map(fun e->e.typ)collections);term=Tuple collections} in
@@ -135,7 +135,7 @@ and prem ctx scope p (next:scope -> action) : action =
           let some=collect ctx scope kind binding(E.primitive option_type "Some"[{typ=element_type;term=Tuple values}])context_body next in
           {result=none.result;node=Match(options,[Render.tuple(List.map(fun _->"None")names),none;
              Render.tuple(List.map(fun name->"Some " ^ Render.identifier name)names),some] @
-             (if List.length names>1 then ["_",E.error none.result "StructureError" "premise iteration options differ"]else[]))})
+             (if List.length names>1 then ["_",E.error ~at:p.at none.result "StructureError" "premise iteration options differ"]else[]))})
 let lower ctx = try
   E.counter:=0; Casts.reset ();
   let bodies=List.filter_map(fun(d:Context.declaration)->match d.signature with
@@ -154,19 +154,25 @@ let lower ctx = try
       let rule_path (_,patterns,common) (_,premises,outputs) =
         assign_many ctx [] patterns values(fun scope->prems ctx scope(common@premises)(fun scope->
           E.using_all(List.map(E.lower_exn ctx scope)outputs)return_values)) in
-      let action=match d.definition.it with
-        | Al.ExternRelD _ | Al.ExternDecD _ -> {result;node=Choose result}
+      let branch id at action = {branch_id=id;branch_location=at;branch_action=action} in
+      let action,selection=match d.definition.it with
+        | Al.ExternRelD _ | Al.ExternDecD _ -> {result;node=Choose result},None
         | Al.FuncDecD(_,_,_,_,clauses,otherwise,_) ->
-            {result;node=Alternatives(List.map function_clause clauses @ Option.to_list(Option.map function_clause otherwise))}
+            let branches=List.mapi(fun i c->branch (d.source_name ^ ":" ^ string_of_int i) c.at (function_clause c))clauses in
+            let otherwise=Option.map(fun c->branch(d.source_name ^ ":-1")c.at(function_clause c))otherwise in
+            {result;node=Alternatives []},Some{policy=Deterministic;branches;otherwise}
         | Al.RelD(_,_,_,groups,otherwise,_) ->
-            let paths=List.concat_map(fun group->let _,matching,paths=group.it in List.map(rule_path matching)paths)groups in
-            let other=Option.map(fun g->let _,matching,path=g.it in rule_path matching path)otherwise in
-            {result;node=Alternatives(paths @ Option.to_list other)}
+            let branches=List.concat_map(fun group->let gid,matching,paths=group.it in
+              List.map(fun ((pid,_,_) as path)->branch (d.source_name ^ "/" ^ gid.it ^ "/" ^ pid.it) pid.at (rule_path matching path))paths)groups in
+            let otherwise=Option.map(fun g->let gid,matching,((pid,_,_) as path)=g.it in
+              branch(d.source_name ^ "/" ^ gid.it ^ "/" ^ pid.it)pid.at(rule_path matching path))otherwise in
+            {result;node=Alternatives []},Some{policy=Deterministic;branches;otherwise}
         | Al.TableDecD(_,_,_,rows,_) ->
-            let clauses=List.map(fun row->let _,args,output,ps=row.it in (args,output,ps)$row.at)rows in
-            {result;node=Alternatives(List.map function_clause clauses)}
-        | Al.BuiltinDecD _ -> Builtins.lower_exn ctx d parameters
+            let branches=List.mapi(fun i row->let _,args,output,ps=row.it in
+              branch(d.source_name ^ ":row:" ^ string_of_int i)row.at(function_clause((args,output,ps)$row.at)))rows in
+            {result;node=Alternatives []},Some{policy=First_success;branches;otherwise=None}
+        | Al.BuiltinDecD _ -> Builtins.lower_exn ctx d parameters,None
         | _->assert false in
-      Some{call_name=d.generated_name;parameters;result;action})ctx.Context.declarations in
+      Some{call_name=d.generated_name;parameters;result;action;selection})ctx.Context.declarations in
   Ok bodies
 with Unsupported d | E.Unsupported d | Data.Unsupported d | Builtins.Unsupported d -> Error[d]

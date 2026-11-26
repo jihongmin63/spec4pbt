@@ -50,7 +50,10 @@ and action_node =
   | Traverse of binding * expression * action
   | Primitive_action of string * expression list
 
-type body = { call_name : string; parameters : binding list; result : typ; action : action }
+type selection_policy = Deterministic | First_success
+type branch = { branch_id : string; branch_location : Util.Source.region; branch_action : action }
+type selection = { policy : selection_policy; branches : branch list; otherwise : branch option }
+type body = { call_name : string; parameters : binding list; result : typ; action : action; selection : selection option }
 type constructor = { constructor_name : string; fields : typ list }
 type data_declaration =
   | Alias of string * string list * typ

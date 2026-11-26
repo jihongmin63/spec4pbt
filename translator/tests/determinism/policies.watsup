@@ -1,0 +1,79 @@
+syntax typeId = text
+var n : nat
+var t : text
+builtin dec $fresh_typeId() : typeId
+builtin dec $max_nat(nat*) : nat
+relation Later: nat text hint(input %0)
+rule Later/before: n t
+  -- if t = $fresh_typeId()
+  -- if false
+rule Later/win: n t
+  -- if t = $fresh_typeId()
+rule Later/after: n t
+  -- if t = $fresh_typeId()
+  -- if false
+rule Later/last: n t
+  -- if t = $fresh_typeId()
+  -- if false
+relation Equal: nat nat hint(input %0)
+rule Equal/first: n 7
+  -- if t = $fresh_typeId()
+rule Equal/second: n 7
+  -- if t = $fresh_typeId()
+rule Equal/unreached: n 9
+  -- if t = $fresh_typeId()
+dec $fallback() : text
+def $fallback() = t
+  -- if t = $fresh_typeId()
+  -- if false
+def $fallback() = $fresh_typeId()
+  -- otherwise
+dec $skip_fallback() : text
+def $skip_fallback() = $fresh_typeId()
+def $skip_fallback() = $fresh_typeId()
+  -- otherwise
+dec $caught() : nat
+def $caught() = 7
+def $caught() = $max_nat([])
+dec $indexed(nat*, nat) : nat
+def $indexed(n*, n_i) = n*[n_i]
+dec $duplicate(nat) : nat
+dec $internal() : nat
+def $internal() = 7
+def $internal() = $duplicate(0)
+def $internal() = 9
+  -- if t = $fresh_typeId()
+dec $host() : nat
+def $host() = 7
+def $host() = $(1 / 0)
+def $host() = 9
+  -- if t = $fresh_typeId()
+def $duplicate(n) = 3
+def $duplicate(n) = 4
+dec $apply_nat(def $f(nat) : nat, nat) : nat
+def $apply_nat(def $f, n) = $f(n)
+dec $higher(nat) : nat
+def $higher(n) = $apply_nat(def $duplicate, n)
+dec $left(nat) : nat
+dec $right(nat) : nat
+def $left(0) = 10
+def $left(n) = $right(n')
+  -- if n =/= 0
+  -- if n' = $(n - 1)
+def $right(0) = 20
+def $right(n) = $left(n')
+  -- if n =/= 0
+  -- if n' = $(n - 1)
+dec $fresh_bool() : bool
+def $fresh_bool() = true
+  -- if t = $fresh_typeId()
+dec $duplicate_bool(nat) : bool
+def $duplicate_bool(n) = true
+def $duplicate_bool(n) = false
+syntax tag = | TAG
+tbl dec $first(tag) : bool
+tbl def $first =
+ | TAG => $fresh_bool()
+tbl dec $nested(tag) : bool
+tbl def $nested =
+ | TAG => $duplicate_bool(0)

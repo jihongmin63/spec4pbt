@@ -3,7 +3,7 @@ from pathlib import Path
 import json
 import os
 import importlib.util
-import shutil
+import re
 import subprocess
 import tempfile
 import unittest
@@ -15,6 +15,48 @@ SOURCE = ROOT / "translator/tests/inductive/simple.watsup"
 def direct_source(source):
     return "".join(path.read_text() for path in sorted(
         (source / "Generated").glob("InductiveRelations_*.v")))
+
+
+def compile_generated(driver, source, profile, run, report):
+    """Compile generated code and fixture-local proof automation in ignored state.
+
+    Only constructor names and relation heads are discovered here. Expected
+    semantics remain in the hand-written, universally quantified Coq theorems.
+    """
+    driver.compile_generated(source, profile, run, report)
+    namespace = "P4Spec" if profile == "p4" else "FixtureSpec"
+    generated = direct_source(source)
+    relations = re.findall(r"^(?:Inductive|with) (\w+) :", generated, re.M)
+    constructors = re.findall(r"^\| (direct_case_\d+) :", generated, re.M)
+    automation = [
+        "From Coq Require Import String.",
+        "From ALCoq Require Import Execution.",
+        f"From {namespace}.Generated Require Export InductiveRelations.",
+        "Create HintDb direct.",
+        "#[export] Hint Extern 0 (_ = _) => reflexivity : direct.",
+        "#[export] Hint Resolve " + " ".join(constructors) + " : direct.",
+        "Ltac relation_head T := lazymatch T with | ?F ?X => relation_head F | _ => T end.",
+        "Ltac invert_relation R := match goal with H : ?T |- _ => "
+        "let head := relation_head T in constr_eq head R; inversion H; clear H; subst end.",
+        "Ltac invert_generated := first [" + " | ".join(
+            "invert_relation " + name for name in relations) + "].",
+        "Ltac direct_construct := solve [eauto 24 with direct nocore].",
+    ]
+    helper = source / "DirectAutomation.v"
+    helper.write_text("\n".join(automation) + "\n")
+    command = ["bash", str(ROOT / "environment/env.sh"), "coqc", "-q",
+               "-Q", str(run / "support"), "ALCoq", "-Q", str(source), namespace,
+               str(helper)]
+    result = subprocess.run(command, cwd=run, text=True, capture_output=True)
+    (run / "DirectAutomation.log").write_text(result.stdout + result.stderr)
+    if result.returncode:
+        raise AssertionError(result.stdout + result.stderr)
+
+
+def copy_proof(original, destination):
+    # Fixture paths are absolute in generated source locations. Substitute only
+    # the workspace prefix in ignored proof copies, preserving the checked spans.
+    destination.write_text(original.read_text().replace("@WORKSPACE@", str(ROOT)))
 
 
 class DirectRelationTests(unittest.TestCase):
@@ -35,11 +77,11 @@ class DirectRelationTests(unittest.TestCase):
         driver = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(driver)
         compiled = {"commands": []}
-        driver.compile_generated(run / "spec", "fixture", run, compiled)
+        compile_generated(driver, run / "spec", "fixture", run, compiled)
         (run / "compile-report.json").write_text(json.dumps(compiled, indent=2) + "\n")
         for name in ["TraverseChecks"]:
             destination = run / "spec" / f"{name}.v"
-            shutil.copy2(SOURCE.parent / f"{name}.v", destination)
+            copy_proof(SOURCE.parent / f"{name}.v", destination)
             proof = ["bash", str(ROOT / "environment/env.sh"), "coqc", "-q",
                      "-Q", str(run / "support"), "ALCoq",
                      "-Q", str(run / "spec"), "FixtureSpec", str(destination)]
@@ -65,7 +107,7 @@ class DirectRelationTests(unittest.TestCase):
         self.assertIn("g_fixture_rel_Called_execute", generated)
         self.assertIn("g_fixture_rel_Called_after_call_1_at_1", generated)
         self.assertIn("g_fixture_rel_Called_after_call_1_at_1 : nat -> Outcome (nat)", generated)
-        self.assertIn("g_fixture_rel_Called_continue_from_2", generated)
+        self.assertIn("g_fixture_rel_Called_scan", generated)
         self.assertIn("g_fixture_dec_error_execute", generated)
         self.assertIn("g_fixture_dec_sink_execute", generated)
         self.assertIn("g_fixture_dec_fallback_after_call_1_at_1", generated)
@@ -76,7 +118,7 @@ class DirectRelationTests(unittest.TestCase):
         self.assertIn("InductiveRelations", (source / "Spec.v").read_text())
         self.assertNotIn("Eval ", (source / "Generated/Relations_0000.v").read_text())
         call_rule = next(line for line in generated.splitlines()
-                         if "g_fixture_rel_Called_execute" in line
+                         if "g_fixture_rel_Called_branch" in line
                          and "g_fixture_rel_Identity_execute" in line)
         self.assertEqual(call_rule.count("g_fixture_rel_Identity_execute"), 1)
         self.assertEqual(call_rule.count("g_fixture_rel_Called_after_call_1_at_1"), 1)
@@ -86,11 +128,11 @@ class DirectRelationTests(unittest.TestCase):
         driver = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(driver)
         compiled = {"commands": []}
-        driver.compile_generated(source, "fixture", run, compiled)
+        compile_generated(driver, source, "fixture", run, compiled)
         (run / "compile-report.json").write_text(json.dumps(compiled, indent=2) + "\n")
         for name in ["InductiveChecks"]:
             destination = source / f"{name}.v"
-            shutil.copy2(SOURCE.parent / f"{name}.v", destination)
+            copy_proof(SOURCE.parent / f"{name}.v", destination)
             command = ["bash", str(ROOT / "environment/env.sh"), "coqc", "-q",
                        "-Q", str(run / "support"), "ALCoq",
                        "-Q", str(source), "FixtureSpec", str(destination)]
@@ -115,14 +157,14 @@ class DirectRelationTests(unittest.TestCase):
         generated = direct_source(source)
         self.assertIn("with g_fixture_dec_right_execute", generated)
         self.assertIn("g_fixture_rel_Refuted_after_call_1_at_1", generated)
-        self.assertIn("g_fixture_rel_Shielded_continue_from_2", generated)
+        self.assertIn("g_fixture_rel_Shielded_scan", generated)
         self.assertNotIn("Eval ", generated)
         spec = importlib.util.spec_from_file_location("translate_driver_control", ROOT / "scripts/translate.py")
         driver = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(driver)
-        driver.compile_generated(source, "fixture", run, {"commands": []})
+        compile_generated(driver, source, "fixture", run, {"commands": []})
         destination = source / "ControlChecks.v"
-        shutil.copy2(SOURCE.parent / destination.name, destination)
+        copy_proof(SOURCE.parent / destination.name, destination)
         proof = ["bash", str(ROOT / "environment/env.sh"), "coqc", "-q",
                  "-Q", str(run / "support"), "ALCoq",
                  "-Q", str(source), "FixtureSpec", str(destination)]
@@ -144,15 +186,15 @@ class DirectRelationTests(unittest.TestCase):
         result = subprocess.run(command, cwd=run, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         generated = direct_source(source)
-        self.assertIn("g_p4_rel_Paths_continue_from_2", generated)
+        self.assertIn("g_p4_rel_Paths_scan", generated)
         spec = importlib.util.spec_from_file_location("translate_driver_fresh", ROOT / "scripts/translate.py")
         driver = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(driver)
         compiled = {"commands": []}
-        driver.compile_generated(source, "p4", run, compiled)
+        compile_generated(driver, source, "p4", run, compiled)
         (run / "compile-report.json").write_text(json.dumps(compiled, indent=2) + "\n")
         destination = source / "FreshChecks.v"
-        shutil.copy2(SOURCE.parent / "FreshChecks.v", destination)
+        copy_proof(SOURCE.parent / "FreshChecks.v", destination)
         command = ["bash", str(ROOT / "environment/env.sh"), "coqc", "-q",
                    "-Q", str(run / "support"), "ALCoq",
                    "-Q", str(source), "P4Spec", str(destination)]
@@ -162,7 +204,7 @@ class DirectRelationTests(unittest.TestCase):
         self.assertEqual((run / "FreshChecks.log").read_text().count(
             "Closed under the global context"), 3)
         generation = source / "FreshGeneration.v"
-        shutil.copy2(SOURCE.parent / generation.name, generation)
+        copy_proof(SOURCE.parent / generation.name, generation)
         proof = command[:-1] + [str(generation)]
         derived = subprocess.run(proof, cwd=run, text=True, capture_output=True, timeout=120)
         (run / "FreshGeneration.log").write_text(derived.stdout + derived.stderr)
@@ -189,9 +231,9 @@ class DirectRelationTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("translate_driver_builtin", ROOT / "scripts/translate.py")
         driver = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(driver)
-        driver.compile_generated(source, "p4", run, {"commands": []})
+        compile_generated(driver, source, "p4", run, {"commands": []})
         destination = source / "BuiltinChecks.v"
-        shutil.copy2(SOURCE.parent / "BuiltinChecks.v", destination)
+        copy_proof(SOURCE.parent / "BuiltinChecks.v", destination)
         proof = ["bash", str(ROOT / "environment/env.sh"), "coqc", "-q",
                  "-Q", str(run / "support"), "ALCoq",
                  "-Q", str(source), "P4Spec", str(destination)]
@@ -219,10 +261,10 @@ class DirectRelationTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("translate_driver_higher", ROOT / "scripts/translate.py")
         driver = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(driver)
-        driver.compile_generated(source, "fixture", run, {"commands": []})
+        compile_generated(driver, source, "fixture", run, {"commands": []})
         for name in ["HigherOrderChecks"]:
             destination = source / f"{name}.v"
-            shutil.copy2(SOURCE.parent / f"{name}.v", destination)
+            copy_proof(SOURCE.parent / f"{name}.v", destination)
             proof = ["bash", str(ROOT / "environment/env.sh"), "coqc", "-q",
                      "-Q", str(run / "support"), "ALCoq",
                      "-Q", str(source), "FixtureSpec", str(destination)]
@@ -247,9 +289,9 @@ class DirectRelationTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("translate_driver_computed", ROOT / "scripts/translate.py")
         driver = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(driver)
-        driver.compile_generated(source, "fixture", run, {"commands": []})
+        compile_generated(driver, source, "fixture", run, {"commands": []})
         destination = source / "ComputedChecks.v"
-        shutil.copy2(SOURCE.parent / destination.name, destination)
+        copy_proof(SOURCE.parent / destination.name, destination)
         proof = ["bash", str(ROOT / "environment/env.sh"), "coqc", "-q",
                  "-Q", str(run / "support"), "ALCoq",
                  "-Q", str(source), "FixtureSpec", str(destination)]
@@ -273,9 +315,9 @@ class DirectRelationTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("translate_driver_failure", ROOT / "scripts/translate.py")
         driver = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(driver)
-        driver.compile_generated(source, "p4", run, {"commands": []})
+        compile_generated(driver, source, "p4", run, {"commands": []})
         destination = source / "TraverseFailureChecks.v"
-        shutil.copy2(SOURCE.parent / "TraverseFailureChecks.v", destination)
+        copy_proof(SOURCE.parent / "TraverseFailureChecks.v", destination)
         proof = ["bash", str(ROOT / "environment/env.sh"), "coqc", "-q",
                  "-Q", str(run / "support"), "ALCoq",
                  "-Q", str(source), "P4Spec", str(destination)]

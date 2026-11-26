@@ -69,7 +69,7 @@ Fixpoint remove_spaces (text : string) : string :=
     if Ascii.eqb c " "%char then remove_spaces rest else String c (remove_spaces rest) end.
 
 Definition host_error {Call A} (detail : string) : Action Call A :=
-  Raise {| error_kind := HostConversion; error_detail := detail |}.
+  Raise (primitive_error (HostKind HostConversion) detail).
 (* OCaml 64-bit int bounds; resource exhaustion is not modeled. *)
 Definition host_max : Z := (2 ^ 62 - 1)%Z.
 Definition host_min : Z := (- (2 ^ 62))%Z.

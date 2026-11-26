@@ -1,6 +1,7 @@
 From Coq Require Import String List ZArith.
 From ALCoq Require Import Execution Values.
 From P4Spec Require Import Spec.
+From P4Spec.Generated Require Import InductiveRelations_0000.
 Import ListNotations.
 Open Scope string_scope.
 
@@ -19,9 +20,11 @@ Example independent_iteration_locals :
  g_p4_dec_twice_execute [1;2] [3;4] {| next_fresh := 0 |}
   (Success (["FRESH__0";"FRESH__1"],["FRESH__2";"FRESH__3"])) {| next_fresh := 4 |}.
 Proof.
-  eapply direct_case_82 with
-    (traverse_result_60 := ["FRESH__0";"FRESH__1"])
-    (traverse_result_80 := ["FRESH__2";"FRESH__3"]);
+  econstructor; try reflexivity. econstructor 5 with
+    (scan_value := (["FRESH__0";"FRESH__1"],["FRESH__2";"FRESH__3"])); [|constructor].
+  eapply direct_case_99 with
+    (traverse_result_77 := ["FRESH__0";"FRESH__1"])
+    (traverse_result_97 := ["FRESH__2";"FRESH__3"]);
     execute.
 Qed.
 Print Assumptions failed_path_consumes_fresh.

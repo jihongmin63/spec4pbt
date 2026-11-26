@@ -1,124 +1,109 @@
 From Coq Require Import Arith String.
 From ALCoq Require Import Execution Values.
 From FixtureSpec.Generated Require Import InductiveRelations Relations_0000.
+From FixtureSpec Require Import DirectAutomation.
 Open Scope string_scope.
 
 Lemma identity_direct n s o t :
   g_fixture_rel_Identity_execute n s o t <-> o = Success n /\ t = s.
 Proof.
   split.
-  - intro H. inversion H; subst; auto.
-  - intros [-> ->]. constructor.
+  - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
+  - intros [-> ->]. direct_construct.
 Qed.
 
+Definition called_first : BranchId :=
+  {| branch_name := "Called/first/first";
+     branch_location := "@WORKSPACE@/translator/tests/inductive/simple.watsup:7.12-7.18" |}.
+Definition called_second : BranchId :=
+  {| branch_name := "Called/fallback/fallback";
+     branch_location := "@WORKSPACE@/translator/tests/inductive/simple.watsup:9.12-9.21" |}.
+
+(* Both normal rules succeed, including when their returned values are equal. *)
 Lemma called_direct n s o t :
-  g_fixture_rel_Called_execute n s o t <-> o = Success n /\ t = s.
+  g_fixture_rel_Called_execute n s o t <->
+  o = Error (InternalErr (Nondeterminism called_first called_second)) /\ t = s.
 Proof.
   split.
-  - intro H. inversion H; subst; clear H.
-    match goal with H : g_fixture_rel_Identity_execute _ _ _ _ |- _ =>
-      apply identity_direct in H; destruct H as [-> ->] end.
-    match goal with H : g_fixture_rel_Called_after_call_1_at_1 _ _ _ _ _ |- _ =>
-      inversion H; subst; clear H end; auto; discriminate.
-  - intros [-> ->]. eapply direct_case_8.
-    + apply direct_case_2.
-    + apply direct_case_10.
+  - intro H. repeat invert_generated; auto.
+  - intros [-> ->]. unfold called_first, called_second. direct_construct.
 Qed.
 
-(* Once the first rule succeeds, the later fallback rule is not selected. *)
-Theorem first_success_excludes_fallback s t :
-  ~ g_fixture_rel_Called_execute 1 s (Success 9) t.
+Theorem overlapping_successes_exclude_success n value s t :
+  ~ g_fixture_rel_Called_execute n s (Success value) t.
 Proof.
   intro H. apply called_direct in H. destruct H as [H _]. discriminate H.
 Qed.
 
 Definition division_error : ExecutionError :=
-  {| error_kind := HostConversion; error_detail := "partial expression failed" |}.
+  error_at "@WORKSPACE@/translator/tests/inductive/simple.watsup:12.16-12.24"
+    (primitive_error (HostKind HostAssertion) "partial expression failed").
 
 Lemma error_direct s o t :
   g_fixture_dec_error_execute s o t <-> o = Error division_error /\ t = s.
 Proof.
   split.
-  - intro H. inversion H; subst; cbn in *; try discriminate; auto.
-  - intros [-> ->]. apply direct_case_20; reflexivity.
+  - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
+  - intros [-> ->]. try unfold division_error. direct_construct.
 Qed.
 
 Theorem public_identity_uses_direct n : g_fixture_rel_Identity n n.
 Proof.
-  unfold g_fixture_rel_Identity.
-  eexists. apply direct_case_2.
+  unfold g_fixture_rel_Identity. eexists. direct_construct.
 Qed.
 
 Lemma sink_direct s o t :
   g_fixture_dec_sink_execute s o t <-> o = Unmatch /\ t = s.
 Proof.
-  split; [intro H; inversion H; subst; auto | intros [-> ->]; constructor].
+  split.
+  - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
+  - intros [-> ->]. try unfold division_error. direct_construct.
 Qed.
 
 Lemma fallback_direct s o t :
   g_fixture_dec_fallback_execute s o t <-> o = Success 9 /\ t = s.
 Proof.
   split.
-  - intro H. inversion H; subst; clear H.
-    match goal with H : g_fixture_dec_sink_execute _ _ _ |- _ =>
-      apply sink_direct in H; destruct H as [-> ->] end.
-    match goal with H : g_fixture_dec_fallback_after_call_1_at_1 _ _ _ _ |- _ =>
-      inversion H; subst; clear H end; try discriminate.
-    match goal with H : g_fixture_dec_fallback_continue_from_2 _ _ _ |- _ =>
-      inversion H; subst; auto end.
-  - intros [-> ->]. eapply direct_case_28.
-    + constructor.
-    + eapply direct_case_33. constructor.
+  - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
+  - intros [-> ->]. try unfold division_error. direct_construct.
 Qed.
 
 Lemma wraperror_direct s o t :
   g_fixture_dec_wraperror_execute s o t <-> o = Error division_error /\ t = s.
 Proof.
   split.
-  - intro H. inversion H; subst; clear H.
-    match goal with H : g_fixture_dec_error_execute _ _ _ |- _ =>
-      apply error_direct in H; destruct H as [-> ->] end.
-    match goal with H : g_fixture_dec_wraperror_after_call_1_at_1 _ _ _ _ |- _ =>
-      inversion H; subst; clear H end; auto; discriminate.
-  - intros [-> ->]. eapply direct_case_43.
-    + apply direct_case_20; reflexivity.
-    + apply direct_case_50.
+  - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
+  - intros [-> ->]. try unfold division_error. direct_construct.
 Qed.
 
 Lemma never_direct n s o t :
   g_fixture_rel_Never_execute n s o t <-> o = Unmatch /\ t = s.
 Proof.
   split.
-  - intro H. inversion H; subst; try discriminate; auto.
-  - intros [-> ->]. apply direct_case_55. reflexivity.
+  - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
+  - intros [-> ->]. try unfold division_error. direct_construct.
 Qed.
 
 Lemma negated_direct n s o t :
   g_fixture_rel_Negated_execute n s o t <-> o = Success tt /\ t = s.
 Proof.
   split.
-  - intro H. inversion H; subst; clear H.
-    match goal with H : g_fixture_rel_Never_execute _ _ _ _ |- _ =>
-      apply never_direct in H; destruct H as [-> ->] end.
-    match goal with H : g_fixture_rel_Negated_after_call_1_at_1 _ _ _ _ |- _ =>
-      inversion H; subst; clear H end; try discriminate; auto.
-  - intros [-> ->]. eapply direct_case_61.
-    + apply direct_case_55. reflexivity.
-    + apply direct_case_64.
+  - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
+  - intros [-> ->]. try unfold division_error. direct_construct.
 Qed.
 
+(* An unbound external supplies no evidence for any outcome or final state. *)
 Lemma arbitrary_direct s o t :
-  g_fixture_dec_arbitrary_execute s o t <->
-  exists value, o = Success value /\ t = s.
+  g_fixture_dec_arbitrary_execute s o t <-> False.
 Proof.
-  split.
-  - intro H. inversion H; subst; eauto.
-  - intros [value [-> ->]]. constructor.
+  split; [| contradiction].
+  intro H. inversion H; subst;
+    match goal with U : @UnboundExternal _ _ _ _ _ _ _ |- _ => inversion U end.
 Qed.
 
 Print Assumptions identity_direct.
 Print Assumptions called_direct.
-Print Assumptions first_success_excludes_fallback.
+Print Assumptions overlapping_successes_exclude_success.
 Print Assumptions error_direct.
 Print Assumptions public_identity_uses_direct.
 Print Assumptions sink_direct.

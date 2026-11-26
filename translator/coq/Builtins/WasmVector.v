@@ -24,7 +24,7 @@ Fixpoint traverse {A B} (f : A -> Outcome B) (xs : list A) : Outcome (list B) :=
 Definition valid_vec := valid_word 128.
 Definition valid_vectors (xs : list Z) := forallb valid_vec xs.
 Definition checked_vec {A} (xs : list Z) (f : Outcome A) : Outcome A :=
-  if valid_vectors xs then f else failure HostConversion "v128 operand out of range".
+  if valid_vectors xs then f else failure (HostKind HostConversion) "v128 operand out of range".
 Definition integer_binary_allowed (w : Z) (op : string) :=
   if w =? 8 then member op ["Add";"Sub";"AddSatS";"AddSatU";"SubSatS";"SubSatU";"MinS";"MinU";"MaxS";"MaxU";"AvgrU"] else
   if w =? 16 then member op ["Add";"Sub";"Mul";"AddSatS";"AddSatU";"SubSatS";"SubSatU";"MinS";"MinU";"MaxS";"MaxU";"AvgrU";"Q15MulRSatS";"RelaxedQ15MulRS"] else
@@ -32,12 +32,17 @@ Definition integer_binary_allowed (w : Z) (op : string) :=
   if w =? 64 then member op ["Add";"Sub";"Mul"] else false.
 Definition integer_vector_binary (w : Z) (op : string) (shuffle : list nat) (a b : Z) : Outcome Z :=
   if String.eqb op "Shuffle" && negb (forallb machine_nat shuffle) then
-    failure HostConversion "shuffle index machine integer overflow" else
+    failure (HostKind HostConversion) "shuffle index machine integer overflow" else
   if member op ["Swizzle";"RelaxedSwizzle"] then
     if w =? 8 then Success (pack 8 (map (fun i => if i <? 16 then lane 8 a i else 0) (lanes 8 b))) else unsupported else
   if String.eqb op "Shuffle" then
-    if (w =? 8) && Nat.eqb (List.length shuffle) 16 && forallb (fun i => Nat.ltb i 32) shuffle
-    then Success (pack 8 (map (fun n => let i := Z.of_nat n in if i <? 16 then lane 8 a i else lane 8 b (i-16)) shuffle)) else unsupported else
+    if w =? 8 then
+      if forallb (fun i => Nat.ltb i 32) shuffle then
+        if Nat.eqb (List.length shuffle) 16
+        then Success (pack 8 (map (fun n => let i := Z.of_nat n in if i <? 16 then lane 8 a i else lane 8 b (i-16)) shuffle))
+        else unsupported
+      else failure (HostKind HostFailure) "nth"
+    else unsupported else
   if member op ["NarrowS";"NarrowU"] then
     if (w =? 8) || (w =? 16) then Success (pack w (map (fun x => clamp w (String.eqb op "NarrowS") (signed (w*2) x)) (List.app (lanes (w*2) a) (lanes (w*2) b)))) else unsupported else
   let narrow := w/2 in
@@ -116,7 +121,7 @@ Definition eval_vshiftop (w : Z) (op : string) (v n : Z) : Outcome Z := checked_
     if lane_width w && member op ["Shl";"ShrS";"ShrU"] then
       (* The native SIMD shift count is a u32, masked to lane width before use. *)
       map_outcome (pack w) (traverse (fun x => integer_binary w op x (n mod w)) (lanes w v)) else unsupported
-   else failure HostConversion "SIMD shift is not u32").
+   else failure (HostKind HostConversion) "SIMD shift is not u32").
 Definition eval_vbitmaskop (w : Z) (v : Z) : Outcome Z := checked_vec [v]
   (if lane_width w then Success (fold_right Z.add 0 (map (fun i => (lane w v i / pow2 (w-1))*pow2 i) (indices w))) else unsupported).
 Definition eval_vvtestop (v : Z) : Outcome nat := checked_vec [v] (Success (bool_nat (negb (v =? 0)))).
@@ -129,16 +134,16 @@ Definition eval_vvbinop (op : string) (a b : Z) : Outcome Z := checked_vec [a;b]
 Definition eval_vvternop (a b c : Z) : Outcome Z := checked_vec [a;b;c] (Success (bitselect a b c)).
 Definition eval_vsplatop (w source_width : Z) (x : Z) : Outcome Z :=
   if valid_word source_width x && lane_width w then Success (pack w (repeat x (Z.to_nat (128/w))))
-  else failure HostConversion "invalid SIMD splat operand".
+  else failure (HostKind HostConversion) "invalid SIMD splat operand".
 Definition machine_index (i : Z) := (-4611686018427387904 <=? i) && (i <=? machine_max).
 Definition eval_vextractop (w : Z) (sign : bool) (v i : Z) : Outcome Z := checked_vec [v]
   (if machine_index i then
     if lane_width w && (0 <=? i) && (i <? 128/w) then
       let x := lane w v i in Success (if sign && (w <? 32) then wrap 32 (signed w x) else x)
-    else failure ExternalAbort "SIMD extraction lane out of bounds"
-   else failure HostConversion "SIMD extraction lane machine integer overflow").
+    else if lane_width w then nth_error i else unsupported
+   else failure (HostKind HostConversion) "SIMD extraction lane machine integer overflow").
 Definition eval_vreplaceop (w source_width : Z) (v i x : Z) : Outcome Z := checked_vec [v]
   (if machine_index i && valid_word source_width x then
     if lane_width w then Success (if (0 <=? i) && (i <? 128/w) then replace_lane w v i x else v) else unsupported
-   else failure HostConversion "invalid SIMD replacement operand").
+   else failure (HostKind HostConversion) "invalid SIMD replacement operand").
 End WasmVector.

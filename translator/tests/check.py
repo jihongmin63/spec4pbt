@@ -228,6 +228,22 @@ def inductive(backend=None):
     return run.path
 
 
+def determinism(backend=None):
+    run = SuiteRun('determinism')
+    try:
+        executable, source = prepare_backend(run, backend)
+        run.execute(['python3', '-B', ROOT / 'translator/tests/determinism/run.py',
+                     '--backend', executable, '--frontend-build', source,
+                     '--run-dir', run.path / 'fixtures'], 'determinism.log')
+        fixture_report = json.loads((run.path / 'fixtures/report.json').read_text())
+        assert fixture_report['status'] == 'passed'
+        run.report['fixture_report'] = str(run.path / 'fixtures/report.json')
+        run.report['status'] = 'passed'
+    finally:
+        run.close()
+    return run.path
+
+
 def all_suites(backend=None):
     run = SuiteRun('all')
     try:
@@ -239,7 +255,7 @@ def all_suites(backend=None):
             return {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
                     for path in sorted(files)}
         fixed_publications = publication_hashes()
-        names = ['runtime', 'frontend', 'data', 'expressions', 'lowering', 'inductive', 'builtin-p4', 'builtin-wasm']
+        names = ['runtime', 'frontend', 'data', 'expressions', 'lowering', 'inductive', 'determinism', 'builtin-p4', 'builtin-wasm']
 
         def suite(name, executable):
             command = ['python3', '-B', ROOT / 'translator/tests/check.py', '--suite', name]
@@ -276,10 +292,20 @@ def all_suites(backend=None):
             job.result()
         checked = {name: job.result() for name, job in fulls.items()}
         run.report['full_specifications'] = {name: str(path) for name, path in checked.items()}
+        def declaration(profile, namespace, name):
+            # Chunk boundaries depend on emitted metadata and are not part of
+            # the relation API. Resolve the actual declaring unit explicitly.
+            modules = [path.stem for path in sorted((checked[profile] / 'Generated').glob('InductiveRelations_*.v'))
+                       if f'{name} :' in path.read_text()]
+            if len(modules) != 1:
+                raise RuntimeError(f'{profile}: expected one declaration of {name}, found {modules}')
+            return f'{namespace}.Generated.{modules[0]}.{name}'
+        p4_call = declaration('p4', 'P4Spec',
+            'g_p4_dec_parameterListIR_x5f_of_x5f_callableTypeDefIR_after_call_1_at_3')
+        wasm_call = declaration('wasm', 'WasmSpec', 'g_wasm_dec_s_x5f_roll_execute')
         both = run.path / 'BothSpecifications.v'
         both.write_text('From P4Spec Require Import Spec.\nFrom WasmSpec Require Import Spec.\n'
-                        'Check P4Spec.Generated.InductiveRelations_0000.g_p4_dec_parameterListIR_x5f_of_x5f_callableTypeDefIR_after_call_1_at_3.\n'
-                        'Check WasmSpec.Generated.InductiveRelations_0000.g_wasm_dec_s_x5f_roll_execute.\n')
+                        f'Check {p4_call}.\nCheck {wasm_call}.\n')
         # Wasm's support directory includes both common/P4 and Wasm support.
         # Both profile compiles above must have succeeded before this import.
         support = checked['wasm'].parent / 'support'
@@ -297,7 +323,7 @@ def all_suites(backend=None):
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--suite', required=True, choices=['runtime', 'frontend', 'data', 'expressions', 'lowering', 'inductive', 'builtin-p4', 'builtin-wasm', 'all'])
+    parser.add_argument('--suite', required=True, choices=['runtime', 'frontend', 'data', 'expressions', 'lowering', 'inductive', 'determinism', 'builtin-p4', 'builtin-wasm', 'all'])
     parser.add_argument('--backend', type=Path, help='use an existing target-local executable without changing its frontend build')
     args = parser.parse_args()
     if args.suite == 'runtime':
@@ -312,6 +338,8 @@ def main() -> None:
         builtin_wasm(args.backend)
     elif args.suite == 'inductive':
         inductive(args.backend)
+    elif args.suite == 'determinism':
+        determinism(args.backend)
     else:
         all_suites(args.backend)
 

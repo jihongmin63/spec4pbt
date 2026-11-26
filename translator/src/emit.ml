@@ -1,5 +1,6 @@
 open Coq_ir
 include Render
+let external_model_file = ref ""
 
 let namespace ctx =
   match ctx.Context.profile.name with
@@ -70,11 +71,10 @@ let render_relations ctx =
       "exists final, " ^ execution ^ ".\n" in
     if d.kind="ExternRelD" || d.kind="ExternDecD" then
       let external_name="External_"^d.generated_name in
-      definition ^ "Inductive " ^ external_name ^ " " ^ param_binders ps ^ " " ^ String.concat " " (List.map binding args) ^
-      " : Prop :=\n| Permit_" ^ d.generated_name ^ " : " ^ apply external_name values ^ ".\n" ^
+      definition ^ "Definition " ^ external_name ^ " " ^ param_binders ps ^ " " ^ String.concat " " (List.map binding args) ^
+      " : Prop := " ^ public ^ ".\n" ^
       "Lemma " ^ external_name ^ "_realized " ^ param_binders ps ^ " " ^ String.concat " " (List.map binding args) ^
-      " : " ^ apply external_name values ^ " -> " ^ public ^ ".\n" ^
-      "Proof. intros _. unfold " ^ d.generated_name ^ ". eexists. constructor. Qed.\n"
+      " : " ^ apply external_name values ^ " -> " ^ public ^ ".\nProof. exact (fun evidence => evidence). Qed.\n"
     else definition)(declarations ctx))
 let rec mkdir path = if not(Sys.file_exists path)then(mkdir(Filename.dirname path);Unix.mkdir path 0o755)
 let write_file path text = let file=open_out path in Fun.protect ~finally:(fun()->close_out file)(fun()->output_string file text)
@@ -89,7 +89,12 @@ let write ?(normalize_computations = false) ~out_dir ctx ~data ~bodies = try
   write_file(Filename.concat generated "References.v")(render_references ctx);
   write_file(Filename.concat generated "Calls.v")(render_calls ctx);
   (fun chunks ->
-    let previous = ref [] in
+    let external_code=if !external_model_file="" then "" else
+      let channel=open_in !external_model_file in Fun.protect ~finally:(fun()->close_in channel)
+        (fun()->really_input_string channel(in_channel_length channel)) in
+    write_file(Filename.concat generated "ExternalModels.v")
+      (header ctx ["Types_0000";"Casts";"References";"Calls"] ^ external_code);
+    let previous = ref ["ExternalModels"] in
     List.iteri (fun index source ->
       let name = Printf.sprintf "InductiveRelations_%04d" index in
       write_file (Filename.concat generated (name ^ ".v"))
@@ -102,6 +107,7 @@ let write ?(normalize_computations = false) ~out_dir ctx ~data ~bodies = try
     write_file (Filename.concat generated "InductiveRelations.v")
       (header ctx [] ^ "From " ^ namespace ctx ^ ".Generated Require Export " ^
        String.concat " " !previous ^ ".\n")) direct;
+  write_file(Filename.concat out_dir "replay-metadata.json") (Yojson.Safe.pretty_to_string !Inductive_emit.replay_metadata);
   write_file(Filename.concat generated "Relations_0000.v")(render_relations ctx);
   write_file(Filename.concat out_dir "Spec.v")("From " ^ namespace ctx ^ ".Generated Require Export Types_0000 References Calls Relations_0000 InductiveRelations.\n");
   Ok()

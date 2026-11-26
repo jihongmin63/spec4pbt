@@ -134,14 +134,14 @@ Definition to_int (src dst : Z) (sign saturated : bool) (bits : Z) : Outcome Z :
   let modulus := pow2 dst in
   let lower := if sign then -pow2 (dst-1) else 0 in
   let upper := if sign then pow2 (dst-1)-1 else modulus-1 in
-  if is_nan src bits then if saturated then Success 0 else failure NumericTrap "invalid float to integer conversion" else
+  if is_nan src bits then if saturated then Success 0 else failure (HostKind NumericTrap) "invalid float to integer conversion" else
   if is_inf src bits then
     if saturated then Success ((if negative src bits then lower else upper) mod modulus)
-    else failure NumericTrap "float to integer overflow" else
+    else failure (HostKind NumericTrap) "float to integer overflow" else
   let '(n,d) := fraction src bits in let value := if negative src bits then -(n/d) else n/d in
   if (value <? lower) || (upper <? value) then
     if saturated then Success ((Z.max lower (Z.min upper value)) mod modulus)
-    else failure NumericTrap "float to integer overflow"
+    else failure (HostKind NumericTrap) "float to integer overflow"
   else Success (value mod modulus).
 Definition fma (width x y z : Z) :=
   let sx := negative width x in let sy := negative width y in let sz := negative width z in

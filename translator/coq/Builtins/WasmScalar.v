@@ -17,7 +17,7 @@ Definition signed (width value : Z) : Z :=
 Definition valid_word (width value : Z) : bool := (0 <=? value) && (value <? pow2 width).
 Definition bool_nat (b : bool) : nat := if b then 1%nat else 0%nat.
 Definition failure {A} (kind : ErrorKind) (detail : string) : Outcome A :=
-  Error {| error_kind := kind; error_detail := detail |}.
+  Error (primitive_error kind detail).
 Definition lift {Call A} (result : Outcome A) : Action Call A :=
   match result with Success x => Return x | Unmatch => Unmatched | Error e => Raise e end.
 (* interp-al converts BuiltinError to clause backtracking.  The eval_* donor
@@ -28,7 +28,7 @@ Definition catch_eval_builtin {A} (result : Outcome A) : Outcome A :=
    Their host integer conversion exceptions are outside that catch boundary. *)
 Definition catch_bounds_builtin {A} (result : Outcome A) : Outcome A :=
   match result with
-  | Error e => match error_kind e with ExternalAbort => Unmatch | _ => Error e end
+  | Error e => match e with HostRaised h => match host_kind h with BuiltinException => Unmatch | _ => Error e end | _ => Error e end
   | other => other
   end.
 Definition map_outcome {A B} (f : A -> B) (x : Outcome A) : Outcome B :=
@@ -36,8 +36,12 @@ Definition map_outcome {A B} (f : A -> B) (x : Outcome A) : Outcome B :=
 Definition bind_outcome {A B} (x : Outcome A) (f : A -> Outcome B) : Outcome B :=
   match x with Success a => f a | Unmatch => Unmatch | Error e => Error e end.
 Definition checked {A} (ok : bool) (value : A) : Outcome A :=
-  if ok then Success value else failure HostConversion "invalid Wasm numeric representation".
-Definition unsupported {A} : Outcome A := failure StructureError "invalid opcode or operand type".
+  if ok then Success value else failure (HostKind HostConversion) "invalid Wasm numeric representation".
+Definition unsupported {A} : Outcome A := failure (HostKind HostAssertion) "unsupported opcode".
+Definition type_error {A} : Outcome A := failure (HostKind HostTypeError) "numeric operand type mismatch".
+Definition nth_error {A} (index : Z) : Outcome A :=
+  if index <? 0 then failure (HostKind HostInvalidArgument) "List.nth"
+  else failure (HostKind HostFailure) "nth".
 Definition scalar_binary (width : Z) (op : string) (a b : nat) : nat :=
   Z.to_nat (wrap width (if String.eqb op "add" then Z.of_nat a + Z.of_nat b
     else if String.eqb op "sub" then Z.of_nat a - Z.of_nat b else Z.of_nat a * Z.of_nat b)).
@@ -84,22 +88,22 @@ Definition repeat_byte (b n : nat) : Outcome (list nat) := checked (machine_nat 
 Definition slice_bytes_z (bytes : list nat) (offset count : Z) : Outcome (list nat) :=
   if machine_index offset && machine_index count then
     if host_sum_overflows offset count then
-      failure HostInvalidArgument "Value_array.sub"
+      failure (HostKind HostInvalidArgument) "Value_array.sub"
     else if offset + count <=? Z.of_nat (List.length bytes)
     then Success (firstn (Z.to_nat count) (skipn (Z.to_nat offset) bytes))
     else failure ExternalAbort "slice_bytes out of bounds"
-  else failure HostConversion "slice_bytes machine integer overflow".
+  else failure (HostKind HostConversion) "slice_bytes machine integer overflow".
 Definition slice_bytes (bytes : list nat) (offset count : nat) : Outcome (list nat) :=
   slice_bytes_z bytes (Z.of_nat offset) (Z.of_nat count).
 Definition replace_bytes_z (bytes : list nat) (offset : Z) (replacement : list nat) : Outcome (list nat) :=
   if machine_index offset then
     if host_sum_overflows offset (Z.of_nat (List.length replacement)) then
-      failure HostInvalidArgument "Value_array.replace_slice"
+      failure (HostKind HostInvalidArgument) "Value_array.replace_slice"
     else if offset + Z.of_nat (List.length replacement) <=? Z.of_nat (List.length bytes)
     then Success (List.app (firstn (Z.to_nat offset) bytes)
       (List.app replacement (skipn (Z.to_nat offset + List.length replacement) bytes)))
     else failure ExternalAbort "replace_bytes out of bounds"
-  else failure HostConversion "replace_bytes machine integer overflow".
+  else failure (HostKind HostConversion) "replace_bytes machine integer overflow".
 Definition replace_bytes (bytes : list nat) (offset : nat) (replacement : list nat) : Outcome (list nat) :=
   replace_bytes_z bytes (Z.of_nat offset) replacement.
 (* Coq strings, like the donor OCaml strings, contain bytes already encoded as UTF-8. *)
@@ -123,7 +127,7 @@ Definition integer_unary (width : Z) (op : string) (pack_width x : Z) : Outcome 
     if (width =? 32) && (pack_width =? 64) then Success x else unsupported else
   if String.eqb op "Abs" then Success (wrap width (Z.abs (signed width x))) else
   if String.eqb op "Neg" then Success (wrap width (-x)) else unsupported
-  else failure HostConversion "integer operand out of range".
+  else failure (HostKind HostConversion) "integer operand out of range".
 Definition integer_binary (width : Z) (op : string) (a b : Z) : Outcome Z :=
   if valid_word width a && valid_word width b then
   let sa := signed width a in let sb := signed width b in let shift := b mod width in
@@ -131,11 +135,11 @@ Definition integer_binary (width : Z) (op : string) (a b : Z) : Outcome Z :=
   if String.eqb op "Sub" then Success (wrap width (a-b)) else
   if String.eqb op "Mul" then Success (wrap width (a*b)) else
   if String.eqb op "DivS" then
-    if (b =? 0) || ((sa =? -pow2 (width-1)) && (sb =? -1)) then failure NumericTrap "integer divide trap"
+    if (b =? 0) || ((sa =? -pow2 (width-1)) && (sb =? -1)) then failure (HostKind NumericTrap) "integer divide trap"
     else Success (wrap width (Z.quot sa sb)) else
-  if String.eqb op "DivU" then if b =? 0 then failure NumericTrap "integer divide by zero" else Success (a/b) else
-  if String.eqb op "RemS" then if b =? 0 then failure NumericTrap "integer remainder by zero" else Success (wrap width (Z.rem sa sb)) else
-  if String.eqb op "RemU" then if b =? 0 then failure NumericTrap "integer remainder by zero" else Success (a mod b) else
+  if String.eqb op "DivU" then if b =? 0 then failure (HostKind NumericTrap) "integer divide by zero" else Success (a/b) else
+  if String.eqb op "RemS" then if b =? 0 then failure (HostKind NumericTrap) "integer remainder by zero" else Success (wrap width (Z.rem sa sb)) else
+  if String.eqb op "RemU" then if b =? 0 then failure (HostKind NumericTrap) "integer remainder by zero" else Success (a mod b) else
   if String.eqb op "And" then Success (Z.land a b) else
   if String.eqb op "Or" then Success (Z.lor a b) else
   if String.eqb op "Xor" then Success (Z.lxor a b) else
@@ -154,7 +158,7 @@ Definition integer_binary (width : Z) (op : string) (a b : Z) : Outcome Z :=
   if String.eqb op "SubSatS" then Success (clamp width true (sa-sb)) else
   if String.eqb op "SubSatU" then Success (clamp width false (a-b)) else
   if String.eqb op "Q15MulRSatS" || String.eqb op "RelaxedQ15MulRS" then Success (clamp 16 true (Z.shiftr (sa*sb+16384) 15)) else unsupported
-  else failure HostConversion "integer operand out of range".
+  else failure (HostKind HostConversion) "integer operand out of range".
 Definition integer_compare (width : Z) (op : string) (a b : Z) : Outcome bool :=
   if valid_word width a && valid_word width b then
   let sa := signed width a in let sb := signed width b in
@@ -168,5 +172,5 @@ Definition integer_compare (width : Z) (op : string) (a b : Z) : Outcome bool :=
   if String.eqb op "LeU" then Success (a <=? b) else
   if String.eqb op "GeS" then Success (sb <=? sa) else
   if String.eqb op "GeU" then Success (b <=? a) else unsupported
-  else failure HostConversion "integer operand out of range".
+  else failure (HostKind HostConversion) "integer operand out of range".
 End WasmScalar.
