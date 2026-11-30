@@ -88,6 +88,14 @@ class CedarBenchmarkTests(unittest.TestCase):
         rows = [json.loads(line) for line in (output / 'attempts.jsonl').read_text().splitlines()]
         self.assertEqual([row['attempt'] for row in rows], list(range(10)))
         self.assertEqual(len(rows), 10)
+        events = [json.loads(line) for line in (output / 'attempt-events.jsonl').read_text().splitlines()]
+        self.assertEqual(events, [event for i in range(10) for event in
+            [{'attempt': i, 'event': 'started'}, {'attempt': i, 'event': 'finished'}]])
+        # Optional ledger instrumentation must not change RNG or sampled fields.
+        plain = subprocess.run([str(output/'sources/sampler'),'101','10','5'],
+            cwd=output/'sources',capture_output=True,text=True,timeout=60)
+        self.assertEqual(plain.returncode,0,plain.stderr)
+        self.assertEqual(plain.stdout,(output/'raw-attempts.jsonl').read_text())
         self.assertTrue(any(row['input_coq'] for row in rows))
         self.assertTrue((output / 'sources/Adapter0000.vo').is_file())
         self.assertTrue(all(row['scheduler_entity_names'] is None for row in rows))

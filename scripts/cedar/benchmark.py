@@ -14,6 +14,7 @@ the theorem's variables or whose extracted code lacks a reachable relation.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -247,7 +248,9 @@ def run_samples(sources, output, candidate, seed, attempts):
     raw_path = output / 'raw-attempts.jsonl'
     with raw_path.open('w') as stream:
         subprocess.run([str(sources / 'sampler'), str(seed), str(attempts), str(expected)],
-                       cwd=sources, stdout=stream, check=True, timeout=600)
+                       cwd=sources, stdout=stream, check=True, timeout=600,
+                       env={**os.environ, 'CEDAR_ATTEMPT_EVENTS':
+                            str((output / 'attempt-events.jsonl').resolve())})
     generated = []
     counts = {'generated': 0, 'discard': 0}
     input_path = output / 'attempts.jsonl'

@@ -166,3 +166,57 @@ Its evidence goes to `.runs/NEW-ID/` and its `manifest.json` and
 No research result is produced by this script's unit tests. Run them with
 `python3 -m unittest scripts.tests.test_cedar_execute -v`; they replace model
 and benchmark boundaries with controlled evidence to test the gates.
+
+Preparation observations (inactive experiment drafts)
+----------------------------------------------------
+
+`observe.py` reads preserved external attempts and original-premise verdicts.
+Its `batch` command supports a fixed attempt cap and a finite valid-input target;
+None, generation exceptions, unknown/unjudged results and unobserved interrupted
+work remain explicit. `history` audits the corrected remeasurement's P0 and all
+18 adopted candidates against the saved Rust replay hashes, comparing both
+10,000 outer attempts and the first 933 confirmed-valid inputs per seed. Distinct
+inputs use all seven constructor-tree fields, including fields absent from the
+Rust wire payload. `roles` reads actual call wall times, failed/no_candidate
+outcomes and recorded not_run costs without calling any model.
+
+`rule_trace.py` exports constructor-head observations from independently checked
+positive witnesses in bounded batches. `rule_report.py` aggregates them under
+both historical budgets. This **draft** meaning observes one chosen proof per
+input; it does not enumerate every applicable rule, prove reachability, or trace
+generator/Rust execution. The denominator is the fixed specification's Prop
+constructor catalog. Helpers are not recursively unfolded. Keep partial exports
+visible and do not infer missing rule coverage from AST shapes. Source and proof
+logs remain in property-local `.runs/`; output directories are append-only.
+
+`source_observer.py` reports textual prior-predicate references and input fields
+closed relative to constructor binders. It is advisory, has explicit alias/helper
+limits, and never changes the syntax or equivalence gate. P2's actual schedule
+observations remain necessary to explain generation behavior.
+
+Example commands (replace `OUT` with a fresh property-local `.runs/` path):
+
+```sh
+python3 -B scripts/cedar/observe.py --output OUT/history.json history \
+  --source properties/cedar_no_type_error/.runs/cedar-remeasure-20261122T131403Z \
+  --rust-summary properties/cedar_no_type_error/experiments/cedar-rust-coverage-all-20261123/summary.json
+python3 -B scripts/cedar/observe.py --output OUT/batch.json batch BATCH \
+  --attempts 10000 --valid-target 1000 --attempt-cap 10000
+python3 -B scripts/cedar/rule_trace.py --verdicts BATCH/verdicts.jsonl \
+  --output OUT/rules --limit 10000
+python3 -B scripts/cedar/source_observer.py CANDIDATE --output OUT/source.json
+```
+
+The existing active role prompts remain unchanged. The additional
+`prompts/reformulator-prep-draft.txt` and root
+`prompts/preparation/poc-manifest.draft.json` require user agreement before use.
+Historical measurements and small engineering probes are not final PoC settings.
+
+New benchmark samplers also write `attempt-events.jsonl`: a flushed start before
+each external checker call and finish/exception after it. The optional ledger
+uses no RNG and does not change samples (verified on a real extracted P0 sampler).
+`observe.py` counts a started but interrupted call in the accuracy denominator,
+while keeping never-observed requested work separate. Historical batches lack
+this ledger, so an unfinished in-flight call cannot be reconstructed; their
+completed 10,000-row batches are fully counted. The old 78.45% P0 value remains a
+corrected historical measurement, not a new PoC baseline.

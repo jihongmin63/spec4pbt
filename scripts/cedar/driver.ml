@@ -67,8 +67,17 @@ let () =
   let attempts = int_of_string Sys.argv.(2) in
   let expected_fields = int_of_string Sys.argv.(3) in
   if attempts <= 0 || expected_fields <= 0 then invalid_arg "positive counts required";
+  let ledger = match Sys.getenv_opt "CEDAR_ATTEMPT_EVENTS" with
+    | None -> None
+    | Some path -> Some (open_out_gen [Open_wronly; Open_creat; Open_excl] 0o600 path) in
+  let event i kind = match ledger with
+    | None -> ()
+    | Some channel -> Printf.fprintf channel
+        "{\"attempt\":%d,\"event\":\"%s\"}\n%!" i kind in
   let seed = Random.State.make [|seed_number|] in
   for i = 0 to attempts - 1 do
+    event i "started";
+    try
     let MkRose (result, _) = run (theorem 2) 2 seed in
     let fields = capture result.callbacks (state seed) in
     let status = match result.ok with
@@ -80,5 +89,8 @@ let () =
       i seed_number status;
     json_fields fields;
     print_endline "}";
+    event i "finished";
     if status = "failure" || status = "incomplete" then exit 2
-  done
+    with exn -> event i "raised"; raise exn
+  done;
+  match ledger with None -> () | Some channel -> close_out channel
