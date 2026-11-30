@@ -1,0 +1,44 @@
+{
+  "status": "draft",
+  "purpose": "Cedar/P4 predicate reformulation PoC preparation; not execution authorization",
+  "engine": "official Testing Theorems fork, archive SHA256 876e30bf41477f9a90077e3876df08555c77b624b35e11508500f4ae01e7035a",
+  "environment": {"coq": "8.20.0", "ocaml": "4.14.2"},
+  "roles": {
+    "reformulator": {"model": "gpt-6-sol", "reasoning_effort": "xhigh", "fresh_call_each_attempt": true},
+    "prover": {"model": "gpt-6-sol", "reasoning_effort": "xhigh", "prompt": "existing unchanged Prover prompt"},
+    "preparation_worker": {"requested_model": "gpt-6.1-sol", "requested_reasoning_effort": "xhigh", "changes_experiment_models": false}
+  },
+  "recommended_defaults": {
+    "independent_runs_per_target": 3,
+    "maximum_proposals_per_run": 10,
+    "evaluation_seeds": [101, 202, 303, 404, 505],
+    "held_out_seeds": [1101, 1202, 1303, 1404, 1505],
+    "external_attempts_per_seed": 10000,
+    "equal_valid_target_per_seed": 1000,
+    "equal_valid_external_attempt_cap": 10000,
+    "selection": "first confirmed-valid inputs in original order; duplicates retained",
+    "unmet_valid_target": "report incomplete, retain all outcomes, never extend the attempt cap silently",
+    "targets": {
+      "Cedar": {"size": 2, "baseline": "historical corrected remeasurement 78.45%; not a newly frozen PoC baseline"},
+      "P4": {"size": 2, "baseline": "unmeasured; P0 derivation and independent validation must succeed first"}
+    }
+  },
+  "rationale": {
+    "runs_and_proposals": "retain previous role isolation and bounded 3 x 10 exploration for comparability; no power claim",
+    "size_and_seeds": "reuse Cedar's corrected remeasurement conditions; nominal sizes are target-specific",
+    "attempt_budget": "finite external-call denominator preserves None, errors and unknowns",
+    "equal_valid_target": "1000 is a round tentative cohort, smaller than corrected Cedar P0 per-seed yield; low-yield candidates may miss it",
+    "held_out": "kept separate from role feedback; final conditions require explicit agreement"
+  },
+  "metrics_draft": {
+    "accuracy": "confirmed satisfaction of every original premise / observed external calls; interrupted batches flagged",
+    "specification_rules": "constructors observed in one independent positive witness; fixed Prop-constructor catalog denominator; reachability unknown",
+    "distinct_inputs": "canonical full input, all fields, across valid samples; duplicates remain in coverage replay",
+    "cedar_rust": "branch outcome locations for cedar, validator and typecheck, denominator tied to binary/source hashes",
+    "role_time": "per actual role call, CLI start to termination including tool waits; failed and no_candidate calls included; not_run explicit"
+  },
+  "historical_analysis_only": {"same_attempts_per_seed": 10000, "globally_matched_valid_per_seed": 933, "seeds": [101, 202, 303, 404, 505]},
+  "engineering_validation_only": {"size": 2, "seed": 101, "maximum_attempts": 4, "maximum_seconds_per_command": 120, "is_poc_condition": false},
+  "pending_user_decisions": ["coverage meaning and scope", "Reformulator prompt wording", "per-target run/proposal/size/seed/budget conditions", "final preflight and role execution authorization"],
+  "activated": false
+}
