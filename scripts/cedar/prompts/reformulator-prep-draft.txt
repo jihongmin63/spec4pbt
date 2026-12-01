@@ -30,14 +30,15 @@ Feedback contract (P2/P3 draft):
 - Read accuracy with its external-attempt denominator and counts for None,
   failed generation, invalid, unknown, unjudged and interrupted/unobserved work.
   Accuracy is confirmed satisfaction of all original premises, not Rust success.
-- Read distinct full valid inputs, draft specification witness-rule coverage,
-  and Cedar Rust branch outcomes. Compare the same attempts and a bounded
+- Read distinct full valid inputs and the target's selected coverage: Cedar
+  Rust implementation branch coverage, or P4-spectec's native coverage for P4.
+  Compare the same attempts and a bounded
   matched-valid prefix, retaining duplicates and original order. A target not
   reached is not a completed matched comparison. Missing metrics are unavailable.
-- Rule coverage reports one independently checked witness's observed rules;
-  Rust coverage reports implementation branches. Neither establishes generator
-  soundness/completeness or all applicable rules. Coverage meaning is pending
-  user choice; never silently replace it with AST constructor counts.
+- Preserve the coverage provider's source revision, measurement mode and
+  denominator. P4 coverage must come from P4-spectec itself. Do not replace
+  either metric with Coq proof-witness rules or AST constructor counts.
+  Coverage does not establish generator soundness or completeness.
 - Consider P0 and predecessor together; no single accuracy number establishes
   an improvement. Explain the expected scheduling effect without claiming an
   unmeasured result. Review predecessor-reference and closed-field observations.

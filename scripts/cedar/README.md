@@ -180,14 +180,14 @@ inputs use all seven constructor-tree fields, including fields absent from the
 Rust wire payload. `roles` reads actual call wall times, failed/no_candidate
 outcomes and recorded not_run costs without calling any model.
 
-`rule_trace.py` exports constructor-head observations from independently checked
-positive witnesses in bounded batches. `rule_report.py` aggregates them under
-both historical budgets. This **draft** meaning observes one chosen proof per
-input; it does not enumerate every applicable rule, prove reachability, or trace
-generator/Rust execution. The denominator is the fixed specification's Prop
-constructor catalog. Helpers are not recursively unfolded. Keep partial exports
-visible and do not infer missing rule coverage from AST shapes. Source and proof
-logs remain in property-local `.runs/`; output directories are append-only.
+The user selected Cedar's Rust implementation branch coverage and P4-spectec's
+native coverage for P4 on 2026-12-01. Record the provider's source revision,
+measurement mode, denominator and raw results for each cohort. P4's native
+`cover-run` command accepts `-rel Program_ok`, `-p4-dir` and `-cov`; its instruction
+mode is the upstream default. P4 sample replay integration is still pending.
+`rule_trace.py` and `rule_report.py` remain available to reproduce the earlier
+bounded witness observations, but those counts are outside the selected PoC
+metrics. Full witness-rule export is no longer a preparation prerequisite.
 
 `source_observer.py` reports textual prior-predicate references and input fields
 closed relative to constructor binders. It is advisory, has explicit alias/helper
@@ -202,8 +202,6 @@ python3 -B scripts/cedar/observe.py --output OUT/history.json history \
   --rust-summary properties/cedar_no_type_error/experiments/cedar-rust-coverage-all-20261123/summary.json
 python3 -B scripts/cedar/observe.py --output OUT/batch.json batch BATCH \
   --attempts 10000 --valid-target 1000 --attempt-cap 10000
-python3 -B scripts/cedar/rule_trace.py --verdicts BATCH/verdicts.jsonl \
-  --output OUT/rules --limit 10000
 python3 -B scripts/cedar/source_observer.py CANDIDATE --output OUT/source.json
 ```
 

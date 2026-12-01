@@ -3,6 +3,12 @@
   "purpose": "Cedar/P4 predicate reformulation PoC preparation; not execution authorization",
   "engine": "official Testing Theorems fork, archive SHA256 876e30bf41477f9a90077e3876df08555c77b624b35e11508500f4ae01e7035a",
   "environment": {"coq": "8.20.0", "ocaml": "4.14.2"},
+  "confirmed_coverage_sources": {
+    "decision_date": "2026-12-01",
+    "Cedar": "Rust implementation branch coverage",
+    "P4": "coverage measured by P4-spectec itself",
+    "excluded": "Coq proof-witness rule counts are not a PoC coverage metric"
+  },
   "roles": {
     "reformulator": {"model": "gpt-6-sol", "reasoning_effort": "xhigh", "fresh_call_each_attempt": true},
     "prover": {"model": "gpt-6-sol", "reasoning_effort": "xhigh", "prompt": "existing unchanged Prover prompt"},
@@ -32,13 +38,13 @@
   },
   "metrics_draft": {
     "accuracy": "confirmed satisfaction of every original premise / observed external calls; interrupted batches flagged",
-    "specification_rules": "constructors observed in one independent positive witness; fixed Prop-constructor catalog denominator; reachability unknown",
     "distinct_inputs": "canonical full input, all fields, across valid samples; duplicates remain in coverage replay",
     "cedar_rust": "branch outcome locations for cedar, validator and typecheck, denominator tied to binary/source hashes",
+    "p4_spectec": "native cover-run for Program_ok; preserve source revision, mode, raw native output and denominator; replay integration remains pending",
     "role_time": "per actual role call, CLI start to termination including tool waits; failed and no_candidate calls included; not_run explicit"
   },
   "historical_analysis_only": {"same_attempts_per_seed": 10000, "globally_matched_valid_per_seed": 933, "seeds": [101, 202, 303, 404, 505]},
   "engineering_validation_only": {"size": 2, "seed": 101, "maximum_attempts": 4, "maximum_seconds_per_command": 120, "is_poc_condition": false},
-  "pending_user_decisions": ["coverage meaning and scope", "Reformulator prompt wording", "per-target run/proposal/size/seed/budget conditions", "final preflight and role execution authorization"],
+  "pending_user_decisions": ["Reformulator prompt wording", "per-target run/proposal/size/seed/budget conditions", "final preflight and role execution authorization"],
   "activated": false
 }
