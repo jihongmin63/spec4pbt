@@ -45,21 +45,23 @@
   },
   "historical_analysis_only": {"same_attempts_per_seed": 10000, "globally_matched_valid_per_seed": 933, "seeds": [101, 202, 303, 404, 505]},
   "engineering_validation_only": {"size": 2, "seed": 101, "maximum_attempts": 4, "maximum_seconds_per_command": 120, "is_poc_condition": false},
-  "post_case_study_followups": [
+  "issue_tracking": [
     {
-      "task": "File an upstream issue about Testing Theorems derivation failures exposed by the P4 case study",
+      "task": "Track P4 derivation failures with type aliases and Set parameters in spec4pbt",
       "requested_on": "2026-12-01",
-      "status": "deferred_until_case_study_complete",
-      "filing_condition": "Complete the case study first; do not file during preparation",
-      "target": "Testing Theorems fork issue tracker; verify the repository and existing issues before filing",
+      "status": "filed",
+      "timing": "User superseded the deferral and requested immediate filing in spec4pbt",
+      "target": "jihongmin63/spec4pbt",
+      "issue_url": "https://github.com/jihongmin63/spec4pbt/issues/5",
+      "filed_at": "2026-12-01T00:45:13Z",
       "include": [
         "Pinned engine and translation provenance",
         "Transparent type alias in a constructor field causes not a DTyCtr; minimal alias versus expanded-type reproduction",
         "Separately reproduced Set parameter parsing failure; distinguish it from the first Program_ok failure",
-        "Case-study workaround, equivalence evidence, and final derivation outcome"
+        "Current conversion evidence and pending work; full P4 derivation is not yet successful"
       ],
       "local_evidence": "_opam-testing-theorems/poc-prep-p4-diagnosis-20261201T000826Z/",
-      "publication_note": "Make the minimal reproductions self-contained; ignored local evidence paths alone are insufficient"
+      "publication_note": "Issue contains self-contained minimal reproductions; published title and body were verified"
     }
   ],
   "pending_user_decisions": ["Reformulator prompt wording", "per-target run/proposal/size/seed/budget conditions", "final preflight and role execution authorization"],
