@@ -135,25 +135,43 @@ python3 -B -m scripts.property.rocq --candidate-helper
 ## Concrete P4 Program_ok proofs
 
 The standalone `program_proof` workflow proves a concrete `Program_ok` execution
-against a fixed generated P4 relation bundle. Replay import rebuilds the proof
-from recorded values and events; a new P4 run collects its own baseline and
-instrumented trace. Both routes compile the full specification and proof from
-source, check for assumptions, and run `coqchk` before reporting `proven`.
+against a fixed generated P4 relation bundle. First create a fresh bundle with the
+current translator and environment; the command compiles the full specification
+without changing existing publications and reports its `translation` directory.
 
 ```sh
-python3 -B -m scripts.property.program_proof from-replay \
-  --translation _opam-testing-theorems/checks/program-replay-final.2spi39mx \
-  --case basic_routing
+python3 -B -m scripts.property.program_proof prepare-translation
 python3 -B -m scripts.property.program_proof from-p4 \
-  --translation _opam-testing-theorems/checks/program-replay-final.2spi39mx \
+  --translation <translation-directory> \
   --input scripts/tests/fixtures/program_proof/enum_alias.p4 \
   --include /path/to/pinned/p4include --case enum_alias
+python3 -B -m scripts.property.program_proof from-replay \
+  --translation <translation-directory> \
+  --replay-evidence <collected-evidence-directory> --case enum_alias
 ```
 
+A new P4 run collects an independent baseline and instrumented trace. Current
+replay import validates the recorded translation and data hashes, then rebuilds
+proofs from the values and events. `--legacy-evidence` selects the older replay
+format, whose recorded translator and environment must still match; old nat/Set
+bundles cannot be reused under the N/Type translation. Keep them as historical
+evidence and collect new executions.
+
 Each invocation creates a new ignored `_opam-testing-theorems/checks/program-proof.*`
-directory with source snapshots, logs, provenance, proof sources, and `result.json`.
-`incomplete` means collection, proof, or kernel verification did not finish;
-`rejected` means input or source evidence failed validation. Only `proven` exits 0.
+directory with source snapshots, logs and provenance. `prepared` describes only a
+checked translation. Both proof routes compile the specification and proofs from
+source, check the exact goal and closed assumptions, and run `coqchk` before
+reporting `proven`. `incomplete` means collection, proof or kernel verification
+did not finish; `rejected` means input or source evidence failed validation. Only
+`proven` exits 0 for the proof commands.
+
+`python3 -B -m unittest scripts.tests.test_program_proof` creates current fixtures
+in ignored state. Set `PROGRAM_PROOF_FIXTURES` to a previous current fixture index
+to reuse its checked translation and collected data; hashes are still checked.
+`scripts/tests/program_proof_full.py` proves freshly collected `basic_routing`
+(fresh 0→46) and `enum_alias` and compares the old basic-routing oracle's concrete
+values modulo decimal nat/N literal representation. That comparison is recorded
+separately and is not a proof of the old translation or generator correctness.
 
 ## Translation and maintenance
 
