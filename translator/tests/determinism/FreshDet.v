@@ -1,7 +1,10 @@
+From Coq Require Import NArith.
 From Coq Require Import String List.
 From ALCoq Require Import Execution Values.
 From P4Spec Require Import Spec Automation.
 Import ListNotations. Open Scope string_scope.
+Open Scope N_scope.
+
 Example saved_output_final_state :
  g_p4_rel_Paths_execute 0 {| next_fresh := 0 |}
    (Success "FRESH__0") {| next_fresh := 2 |}.

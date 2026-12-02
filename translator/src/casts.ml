@@ -71,8 +71,8 @@ let render ctx modules =
   let rec convert source target value =
     let source=expand [] source and target=expand [] target in
     if equal source target then some value else match source,target with
-    | Nat,Int -> some(Emit_data.apply "Z.of_nat" [value])
-    | Int,Nat -> "if Z.leb 0 "^Emit_data.par value^" then "^some(Emit_data.apply "Z.to_nat" [value])^" else None"
+    | Nat,Int -> some(Emit_data.apply "Z.of_N" [value])
+    | Int,Nat -> "if Z.leb 0 "^Emit_data.par value^" then "^some(Emit_data.apply "Z.to_N" [value])^" else None"
     | List t,List u ->
         let walk=next "cast_list" and xs=next "xs" and x=next "x" and tail=next "tail" in
         let body=sequence [convert t u x;Emit_data.apply walk [tail]] (function [x;xs]->some(x^" :: "^xs)|_->assert false) in

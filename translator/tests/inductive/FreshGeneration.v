@@ -1,3 +1,4 @@
+From Coq Require Import NArith.
 From QuickChick Require Import QuickChick.
 From Coq Require Import String Ascii.
 From ALCoq Require Import Execution.
@@ -7,18 +8,20 @@ Require Extraction.
 Derive Arbitrary for ascii.
 Derive Arbitrary for string.
 
-Record Input := mkInput { input_n : nat }.
+Open Scope N_scope.
+
+Record Input := mkInput { input_n : N }.
 #[global] Instance showInput : Show Input :=
   {| show := fun i => show (input_n i) |}.
 
 Inductive predicate : Input -> Prop :=
-| two_fresh : forall (n : nat) (first second : string) (middle final : State),
+| two_fresh : forall (n : N) (first second : string) (middle final : State),
     g_p4_dec_fresh_x5f_typeId_execute {| next_fresh := 0 |}
       (Success first) middle ->
     g_p4_dec_fresh_x5f_typeId_execute middle (Success second) final ->
     predicate (mkInput n).
 
-Definition encode_input (i : Input) : nat := input_n i.
+Definition encode_input (i : Input) : N := input_n i.
 Theorem generator_factory : forall x : Input, predicate x -> true = true.
 Proof.
   quickchick 2.

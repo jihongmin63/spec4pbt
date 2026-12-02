@@ -1,12 +1,15 @@
+From Coq Require Import NArith.
 From Coq Require Import List Arith.
 From ALCoq Require Import Execution Values.
 From FixtureSpec.Generated Require Import InductiveRelations.
 Import ListNotations.
 From FixtureSpec Require Import DirectAutomation.
 
-Definition step (n : nat) := S n.
+Open Scope N_scope.
 
-Lemma step_matches_source n : step n = Nat.add n 1.
+Definition step (n : N) := N.succ n.
+
+Lemma step_matches_source n : step n = N.add n 1.
 Proof. unfold step; rewrite nat_add_one_as_successor; reflexivity. Qed.
 
 Lemma direct_traverse xs s o t :

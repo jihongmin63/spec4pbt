@@ -1,0 +1,4 @@
+;; Generic aliases remain usable above Set; closed datatypes have a fixed sort.
+syntax mapping<K,V> = bag<duo<K,V>>
+syntax universeToken = TOKEN
+syntax universeContext = { ENTRIES mapping<nat,nat>*, NESTED mapping<nat,nat>? }

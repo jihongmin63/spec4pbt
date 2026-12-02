@@ -116,11 +116,13 @@ def run(suite: str, backend: Path, run_dir: Path | None = None) -> Path:
         tests = ROOT / 'translator/tests'
         if suite == 'data':
             case('representative', 'fixture', [tests / 'data/representative.watsup'], tests / 'data/RepresentativeChecks.v', data_only=True)
+            case('universes', 'fixture', [tests / 'data/representative.watsup', tests / 'data/universe_aliases.watsup'], tests / 'data/Universes.v', data_only=True)
             for name in ['p4', 'wasm']:
                 profile = json.loads((ROOT / f'translator/profiles/{name}.json').read_text())
                 case(name, name, driver.verify_inputs(ROOT, profile), data_only=True)
         elif suite == 'expressions':
             case('operations', 'fixture', [tests / 'expressions/operations.watsup'], tests / 'expressions/OperationsChecks.v')
+            case('numeric', 'fixture', [tests / 'expressions/numeric.watsup'], tests / 'expressions/NumericChecks.v')
         elif suite == 'lowering':
             case('sequential', 'fixture', [tests / 'lowering/sequential.watsup'], tests / 'lowering/SequentialChecks.v')
             case('fresh', 'p4', [tests / 'lowering/fresh.watsup'], tests / 'lowering/FreshChecks.v')

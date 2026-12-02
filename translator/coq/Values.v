@@ -4,14 +4,15 @@ Set Implicit Arguments.
 Set Universe Polymorphism.
 Open Scope string_scope.
 
-(* The relation lowering emits the constructor form for a natural successor.
-   This is the exact arithmetic identity used by that normalization. *)
-Lemma nat_add_one_as_successor : forall n : nat, Nat.add n 1 = S n.
-Proof. intro n; induction n; simpl; congruence. Qed.
+(* Arithmetic normalization for source naturals; infrastructure uses nat. *)
+Lemma nat_add_one_as_successor : forall n : N, N.add n 1 = N.succ n.
+Proof. exact N.add_1_r. Qed.
 
 (* Equality, source structural order and source printing are separate contracts.
    A polymorphic caller supplies all three rather than equating functions. *)
-Record ValueOps (A : Type) := {
+(* Concrete dictionaries (for example N at Set) can serve generic callers
+   at a higher universe without changing their operations. *)
+Cumulative Record ValueOps (A : Type) := {
   equal_value : A -> A -> bool;
   compare_value : A -> A -> comparison;
   print_value : nat -> A -> string;
@@ -22,15 +23,15 @@ Arguments compare_value {A} _ _ _.
 Arguments print_value {A} _ _ _.
 Arguments unparse_value {A} _ _.
 
-Definition subtract_nat (x y : nat) : Z := (Z.of_nat x - Z.of_nat y)%Z.
+Definition subtract_nat (x y : N) : Z := (Z.of_N x - Z.of_N y)%Z.
 Definition divide_int (x y : Z) : option Z :=
   if Z.eqb y 0 then None else Some (Z.quot x y).
 Definition remainder_int (x y : Z) : option Z :=
   if Z.eqb y 0 then None else Some (Z.rem x y).
-Definition divide_nat (x y : nat) : option nat :=
-  if Nat.eqb y 0 then None else Some (Nat.div x y).
-Definition remainder_nat (x y : nat) : option nat :=
-  if Nat.eqb y 0 then None else Some (Nat.modulo x y).
+Definition divide_nat (x y : N) : option N :=
+  if N.eqb y 0 then None else Some (N.div x y).
+Definition remainder_nat (x y : N) : option N :=
+  if N.eqb y 0 then None else Some (N.modulo x y).
 
 Fixpoint compare_text (x y : string) : comparison :=
   match x, y with
@@ -55,54 +56,51 @@ Definition equal_option {A} (eqb : A -> A -> bool) (x y : option A) : bool :=
   match x, y with None, None => true | Some a, Some b => eqb a b | _, _ => false end.
 Definition compare_option {A} (cmp : A -> A -> comparison) (x y : option A) : comparison :=
   match x, y with None, None => Eq | None, _ => Lt | _, None => Gt | Some a, Some b => cmp a b end.
-Definition index_list {A} (xs : list A) (n : nat) : option A := nth_error xs n.
+(* Convert to unary library indices only after a binary bounds check. *)
+Definition index_list {A} (xs : list A) (n : N) : option A :=
+  if N.ltb n (N.of_nat (List.length xs)) then nth_error xs (N.to_nat n) else None.
 Definition host_int_max : Z := 4611686018427387903%Z.
-(* Both operands have passed Bigint.to_int_exn. On the pinned 63-bit OCaml
-   runtime their nonnegative sum either stays in range or wraps below zero. *)
 Definition host_sum_overflows (start count : Z) : bool :=
   Z.ltb host_int_max (start + count).
-Definition slice_sum_overflows (start count : nat) : bool :=
-  host_sum_overflows (Z.of_nat start) (Z.of_nat count).
-(* Once both indices fit OCaml int, an overflowing sum wraps below zero.
-   The native list branch then selects no elements and succeeds. *)
-Definition slice_list_at_limit {A} (limit : Z) (xs : list A) (start count : nat) : option (list A) :=
-  if Z.ltb limit (Z.add (Z.of_nat start) (Z.of_nat count)) then Some []
-  else if Nat.leb (start + count) (List.length xs)
-       then Some (firstn count (skipn start xs)) else None.
-Definition slice_list {A} (xs : list A) (start count : nat) : option (list A) :=
+Definition slice_sum_overflows (start count : N) : bool :=
+  host_sum_overflows (Z.of_N start) (Z.of_N count).
+(* Preserve the pinned native overflow policy before converting indices. *)
+Definition slice_list_at_limit {A} (limit : Z) (xs : list A) (start count : N) : option (list A) :=
+  if Z.ltb limit (Z.add (Z.of_N start) (Z.of_N count)) then Some []
+  else if N.leb (start + count) (N.of_nat (List.length xs))
+       then Some (firstn (N.to_nat count) (skipn (N.to_nat start) xs)) else None.
+Definition slice_list {A} (xs : list A) (start count : N) : option (list A) :=
   slice_list_at_limit host_int_max xs start count.
-Definition splice_list {A} (xs : list A) (start count : nat) (replacement : list A) : option (list A) :=
+Definition splice_list {A} (xs : list A) (start count : N) (replacement : list A) : option (list A) :=
   if slice_sum_overflows start count then
-    if Nat.eqb (List.length replacement) count then Some xs else None
-  else if andb (Nat.leb (start + count) (List.length xs)) (Nat.eqb (List.length replacement) count)
-       then Some (List.app (firstn start xs) (List.app replacement (skipn (start + count) xs))) else None.
+    if N.eqb (N.of_nat (List.length replacement)) count then Some xs else None
+  else if andb (N.leb (start + count) (N.of_nat (List.length xs))) (N.eqb (N.of_nat (List.length replacement)) count)
+       then Some (List.app (firstn (N.to_nat start) xs) (List.app replacement (skipn (N.to_nat (start + count)) xs))) else None.
 Fixpoint string_bytes (s : string) : list ascii :=
   match s with EmptyString => [] | String c rest => c :: string_bytes rest end.
 Fixpoint bytes_string (s : list ascii) : string :=
   match s with [] => EmptyString | c :: rest => String c (bytes_string rest) end.
-Definition index_text (s : string) (n : nat) : option string :=
-  match nth_error (string_bytes s) n with None => None | Some c => Some (String c EmptyString) end.
-Definition slice_text (s : string) (start count : nat) : option string :=
-  (* The lowering checks slice_sum_overflows first and raises the native
-     Invalid_argument. This option handles the ordinary bounds/result branch. *)
+Definition index_text (s : string) (n : N) : option string :=
+  match index_list (string_bytes s) n with None => None | Some c => Some (String c EmptyString) end.
+Definition slice_text (s : string) (start count : N) : option string :=
   let bytes := string_bytes s in
   if slice_sum_overflows start count then None
-  else if Nat.leb (start + count) (List.length bytes)
-  then Some (bytes_string (firstn count (skipn start bytes))) else None.
-Definition splice_text (s : string) (start count : nat) (replacement : string) : option string :=
+  else if N.leb (start + count) (N.of_nat (List.length bytes))
+  then Some (bytes_string (firstn (N.to_nat count) (skipn (N.to_nat start) bytes))) else None.
+Definition splice_text (s : string) (start count : N) (replacement : string) : option string :=
   let bytes := string_bytes s in
   if slice_sum_overflows start count then None
-  else if andb (Nat.leb (start + count) (List.length bytes)) (Nat.eqb (String.length replacement) count)
-  then Some (bytes_string (List.app (firstn start bytes)
-    (List.app (string_bytes replacement) (skipn (start + count) bytes)))) else None.
-(* Native text update checks replacement length before calling String.sub.
-   Do not turn a length mismatch into an uncaught host exception. *)
-Definition text_splice_host_error (start count : nat) (replacement : string) : bool :=
-  andb (slice_sum_overflows start count) (Nat.eqb (String.length replacement) count).
+  else if andb (N.leb (start + count) (N.of_nat (List.length bytes))) (N.eqb (N.of_nat (String.length replacement)) count)
+  then Some (bytes_string (List.app (firstn (N.to_nat start) bytes)
+    (List.app (string_bytes replacement) (skipn (N.to_nat (start + count)) bytes)))) else None.
+(* Native text update checks replacement length before calling String.sub. *)
+Definition text_splice_host_error (start count : N) (replacement : string) : bool :=
+  andb (slice_sum_overflows start count) (N.eqb (N.of_nat (String.length replacement)) count).
+Definition print_N (n : N) : string := DecimalString.NilZero.string_of_uint (N.to_uint n).
 Definition print_nat (n : nat) : string := DecimalString.NilZero.string_of_uint (Nat.to_uint n).
 Definition print_int (z : Z) : string :=
   String.append (if Z.ltb z 0 then "-" else "+")
-                (print_nat (Z.to_nat (Z.abs z))).
+                (print_N (Z.to_N (Z.abs z))).
 Fixpoint indent (n : nat) : string :=
   match n with O => "" | S k => String.append "  " (indent k) end.
 Fixpoint join_text (separator : string) (items : list string) : string :=
@@ -124,11 +122,11 @@ Fixpoint traverse_option {A B} (f : A -> option B) (xs : list A) : option (list 
   | x :: xs => match f x, traverse_option f xs with
                | Some y, Some ys => Some (y :: ys) | _, _ => None end
   end.
-Definition nat_ops : ValueOps nat :=
-  {| equal_value := Nat.eqb; compare_value := Nat.compare; print_value := fun _ => print_nat; unparse_value := fun n => Some (print_nat n) |}.
+Definition nat_ops : ValueOps N :=
+  {| equal_value := N.eqb; compare_value := N.compare; print_value := fun _ => print_N; unparse_value := fun n => Some (print_N n) |}.
 Definition int_ops : ValueOps Z :=
   {| equal_value := Z.eqb; compare_value := Z.compare; print_value := fun _ => print_int; unparse_value := fun z =>
-       Some (String.append (if Z.ltb z 0 then "-" else "") (print_nat (Z.to_nat (Z.abs z)))) |}.
+       Some (String.append (if Z.ltb z 0 then "-" else "") (print_N (Z.to_N (Z.abs z)))) |}.
 Definition bool_ops : ValueOps bool :=
   {| equal_value := Bool.eqb;
      compare_value := fun a b => if Bool.eqb a b then Eq else if a then Gt else Lt;

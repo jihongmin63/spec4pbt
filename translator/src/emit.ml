@@ -11,7 +11,7 @@ let namespace ctx =
       "CandidateV" ^ String.sub name 11 (String.length name - 11) ^ "Spec"
   | _ -> "FixtureSpec"
 let type_parameters ctx (signature:Context.signature) = List.map(fun p->Data.parameter_name ctx p.Util.Source.it)signature.type_parameters
-let param_binders ps = String.concat " " (List.map(fun p->par(p^" : Set"))ps @ List.map(fun p->par("ops_"^p^" : ValueOps@{Set} "^p))ps)
+let param_binders ps = String.concat " " (List.map(fun p->par(p^" : Type"))ps @ List.map(fun p->par("ops_"^p^" : ValueOps "^p))ps)
 let parameter_values ps = ps @ List.map(fun p->"ops_"^p)ps
 let result_type ctx (signature:Context.signature) =
   match List.map(Lower_expr.typ ctx)signature.output_types with []->Unit|[t]->t|ts->Product ts
@@ -32,7 +32,7 @@ let render_references ctx =
   let b=Buffer.create 10000 in let line s=Buffer.add_string b(s^"\n") in
   line(header ctx ["Types_0000"]);
   line "Unset Universe Polymorphism.";line "Unset Elimination Schemes.";
-  line "Inductive FunctionRef : Set -> Set -> Set :=";
+  line "Inductive FunctionRef : Type -> Type -> Type :=";
   List.iter(fun(d:Context.declaration)->let s=Option.get d.signature in let ps=type_parameters ctx s in
     line("| " ^ reference_constructor d.generated_name ^ " : " ^
       (if ps=[]then ""else "forall " ^ param_binders ps ^ ", ") ^
@@ -43,11 +43,11 @@ let render_references ctx =
   List.iter(fun(d:Context.declaration)->let ps=type_parameters ctx(Option.get d.signature) in
     line("| " ^ String.concat " " (reference_constructor d.generated_name::List.map(fun _->"_")(parameter_values ps)) ^ " => " ^ Emit_data.quote("$"^d.source_name)))(references ctx);
   line "end.";
-  line "Definition function_ref_ops {A B} : ValueOps@{Set} (FunctionRef A B) := {| equal_value := fun a b => String.eqb (function_ref_name a) (function_ref_name b); compare_value := fun _ _ => Eq; print_value := fun _ a => function_ref_name a; unparse_value := fun _ => None |}.";
+  line "Definition function_ref_ops {A B} : ValueOps (FunctionRef A B) := {| equal_value := fun a b => String.eqb (function_ref_name a) (function_ref_name b); compare_value := fun _ _ => Eq; print_value := fun _ a => function_ref_name a; unparse_value := fun _ => None |}.";
   Buffer.contents b
 let render_calls ctx =
   let b=Buffer.create 30000 in let line s=Buffer.add_string b(s^"\n") in
-  line(header ctx ["Types_0000";"References"]);line "Unset Universe Polymorphism.";line "Unset Elimination Schemes.";line "Inductive Call : Set -> Type@{Set+1} :=";
+  line(header ctx ["Types_0000";"References"]);line "Unset Universe Polymorphism.";line "Unset Elimination Schemes.";line "Inductive Call : Type -> Type :=";
   List.iter(fun(d:Context.declaration)->let s=Option.get d.signature in let ps=type_parameters ctx s in
     let arrow=List.map Emit_data.render_type(signature_inputs ctx s) @ ["Call " ^ Emit_data.render_type(result_type ctx s)] in
     line("| " ^ call_constructor d.generated_name ^ " : " ^ (if ps=[]then""else"forall "^param_binders ps^", ") ^ String.concat " -> " arrow))(declarations ctx);

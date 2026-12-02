@@ -1,7 +1,10 @@
+From Coq Require Import NArith.
 From Coq Require Import String List.
 From ALCoq Require Import Execution Values.
 From P4Spec Require Import Spec Automation.
 Import ListNotations. Open Scope string_scope.
+Open Scope N_scope.
+
 Definition state n := {| next_fresh := n |}.
 Example returned_continues : g_p4_dec_return_x5f_case_execute (state 0) (Success 7) (state 2).
 Proof. replay. Qed.

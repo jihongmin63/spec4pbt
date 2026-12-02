@@ -10,6 +10,18 @@ archive_sha=876e30bf41477f9a90077e3876df08555c77b624b35e11508500f4ae01e7035a
 frontend_source="$state/sources/p4-spectec"
 action=${1:-coqtop}
 if [[ $# -gt 0 ]]; then shift; fi
+# Resolve compiler resources from this worktree, including relocated installations.
+runtime_prefix="$coq_switch/_opam"
+if [[ "$action" == frontend || "$action" == setup-frontend ]]; then
+  runtime_prefix="$frontend_switch/_opam"
+fi
+# An empty switch must still be able to bootstrap its compiler and findlib.
+if [[ -d "$runtime_prefix/lib/ocaml" ]]; then
+  export OCAMLLIB="$runtime_prefix/lib/ocaml"
+fi
+if [[ -f "$runtime_prefix/lib/findlib.conf" ]]; then
+  export OCAMLFIND_CONF="$runtime_prefix/lib/findlib.conf"
+fi
 # All opam state, including initialization and temporary/cache files, is local.
 export OPAMROOT="$state/opam-root" OPAMLOGS="$state/logs/opam"
 export TMPDIR="$state/tmp" XDG_CACHE_HOME="$state/cache"

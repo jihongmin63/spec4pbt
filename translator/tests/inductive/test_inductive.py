@@ -26,7 +26,7 @@ def compile_generated(driver, source, profile, run, report):
     driver.compile_generated(source, profile, run, report)
     namespace = "P4Spec" if profile == "p4" else "FixtureSpec"
     generated = direct_source(source)
-    relations = re.findall(r"^(?:Inductive|with) (\w+) :", generated, re.M)
+    relations = re.findall(r"^(?:(?:Monomorphic )?Inductive|with) (\w+) :", generated, re.M)
     constructors = re.findall(r"^\| (direct_case_\d+) :", generated, re.M)
     automation = [
         "From Coq Require Import String.",
@@ -106,7 +106,7 @@ class DirectRelationTests(unittest.TestCase):
         self.assertIn("g_fixture_rel_Identity_execute :", generated)
         self.assertIn("g_fixture_rel_Called_execute", generated)
         self.assertIn("g_fixture_rel_Called_after_call_1_at_1", generated)
-        self.assertIn("g_fixture_rel_Called_after_call_1_at_1 : nat -> Outcome (nat)", generated)
+        self.assertIn("g_fixture_rel_Called_after_call_1_at_1 : N -> Outcome (N)", generated)
         self.assertIn("g_fixture_rel_Called_scan", generated)
         self.assertIn("g_fixture_dec_error_execute", generated)
         self.assertIn("g_fixture_dec_sink_execute", generated)
@@ -272,7 +272,7 @@ class DirectRelationTests(unittest.TestCase):
             (run / f"{name}.log").write_text(checked.stdout + checked.stderr)
             self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
         self.assertEqual((run / "HigherOrderChecks.log").read_text().count(
-            "Closed under the global context"), 7)
+            "Closed under the global context"), 8)
 
     def test_computation_closures_preserve_the_direct_relation(self):
         state = ROOT / "_opam-testing-theorems/checks"

@@ -157,7 +157,7 @@ let lower_shared_exn ctx d (arguments:binding list) =
   then fail d "builtin input bindings differ from the validated source argument types";
   let inputs=List.map2(fun t b->unwrap ctx t(E.var b))signature.argument_types arguments in
   let inputs=match implementation.name,inputs with
-    | ("pow2"|"int_to_bits_unsigned"|"int_to_bits_signed"),first::rest -> E.primitive Int "Z.of_nat" [first] :: rest
+    | ("pow2"|"int_to_bits_unsigned"|"int_to_bits_signed"),first::rest -> E.primitive Int "Z.of_N" [first] :: rest
     | _ -> inputs in
   let parameters=List.map(fun p->Type_parameter(Data.parameter_name ctx p.it))signature.type_parameters in
   let helper="(@P4." ^ implementation.name ^ " Call" ^ String.concat "" (List.map(fun t->" " ^ Emit_data.render_type t)parameters) ^ ")" in

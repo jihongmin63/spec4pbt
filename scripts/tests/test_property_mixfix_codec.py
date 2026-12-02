@@ -75,7 +75,7 @@ class MixfixCodecTests(unittest.TestCase):
         coq_type = declaration['coq_type']
         cases = declaration['constructors']
         constructors = ['| ' + case['coq_name'] + ' : ' + ' -> '.join(
-            [coq_type if typ == 'token' else typ for typ in case['fields']] + [coq_type])
+            [coq_type if typ == 'token' else {'nat': 'N', 'int': 'Z', 'text': 'string'}.get(typ, typ) for typ in case['fields']] + [coq_type])
             for case in cases]
         values = ['(' + ' '.join([case['coq_name']] + [
             cases[-1]['coq_name'] if typ == 'token' else '7' for typ in case['fields']]) + ')'
@@ -83,7 +83,7 @@ class MixfixCodecTests(unittest.TestCase):
         source = 'From QuickChick Require Import QuickChick.\n' + \
             'From Coq Require Import String Ascii ZArith List.\n' + \
             'Import ListNotations.\nOpen Scope string_scope.\n' + \
-            f'Inductive {coq_type} : Set :=\n' + '\n'.join(constructors) + '.\n' + \
+            f'Inductive {coq_type} : Type :=\n' + '\n'.join(constructors) + '.\n' + \
             f'Record Input := mkInput {{ input_t : {coq_type} }}.\n' + \
             render_input_codec(self.model.inputs, schema) + \
             'Definition values := [' + ';'.join('encode_input (mkInput ' + v + ')' for v in values) + '].\n' + \

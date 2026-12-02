@@ -190,3 +190,20 @@ generator soundness/completeness are outside this experiment's scope.
 
 This branch is independent; do not merge it wholesale into `P4-spectec-based`
 or `pbt-experiments`, or modify their worktrees.
+
+Source `nat` translates to Coq `N`, and source `int` to `Z`, including literals,
+operations, builtin arguments/results, and wire codecs. Coq list indices,
+printing depth, execution counters, and QuickChick size/fuel remain `nat`.
+Generic type parameters and datatypes use `Type`; cumulative `ValueOps` allows
+concrete dictionaries to be used at the universe of a generic caller.
+Closed datatype groups use `Type@{Set}` to avoid spurious universe parameters
+on nullary constructors and their containing contexts.
+Generic datatype groups are cumulative. Execution predicates have monomorphic
+universe contexts, matching `Outcome`, `FunctionRef`, and `Call`; their ordinary
+type parameters still quantify over `Type`. This avoids duplicating hidden
+`Action` universes when composing predicates.
+Existing fixed `Original.v` files and publications retain their recorded numeric
+interface; a legacy `nat` Original cannot be paired with a new `N` translation.
+Use a new property context for that migration and preserve the old evidence.
+The pinned QuickChick fork still has a universe-registration failure for some
+polymorphic generated terms; successful translation is separate from derivation.

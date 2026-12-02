@@ -1,3 +1,4 @@
+From Coq Require Import NArith.
 From Coq Require Import Arith.
 From ALCoq Require Import Execution Values.
 From FixtureSpec.Generated Require Import InductiveRelations.
@@ -5,10 +6,12 @@ From FixtureSpec Require Import DirectAutomation.
 
 (* The constructor form emitted before computation closure conversion. This
    comparison quantifies over every input, outcome and initial/final state. *)
-Inductive before_normalization : nat -> State -> Outcome nat -> State -> Prop :=
+Open Scope N_scope.
+
+Inductive before_normalization : N -> State -> Outcome N -> State -> Prop :=
 | before_success : forall n s,
     equal_value nat_ops n 7 = true ->
-    before_normalization n s (Success (S n)) s
+    before_normalization n s (Success (N.succ n)) s
 | before_unmatch : forall n s,
     equal_value nat_ops n 7 = false ->
     before_normalization n s Unmatch s.

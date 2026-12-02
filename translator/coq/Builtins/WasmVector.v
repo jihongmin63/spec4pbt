@@ -30,16 +30,16 @@ Definition integer_binary_allowed (w : Z) (op : string) :=
   if w =? 16 then member op ["Add";"Sub";"Mul";"AddSatS";"AddSatU";"SubSatS";"SubSatU";"MinS";"MinU";"MaxS";"MaxU";"AvgrU";"Q15MulRSatS";"RelaxedQ15MulRS"] else
   if w =? 32 then member op ["Add";"Sub";"Mul";"MinS";"MinU";"MaxS";"MaxU"] else
   if w =? 64 then member op ["Add";"Sub";"Mul"] else false.
-Definition integer_vector_binary (w : Z) (op : string) (shuffle : list nat) (a b : Z) : Outcome Z :=
+Definition integer_vector_binary (w : Z) (op : string) (shuffle : list N) (a b : Z) : Outcome Z :=
   if String.eqb op "Shuffle" && negb (forallb machine_nat shuffle) then
     failure (HostKind HostConversion) "shuffle index machine integer overflow" else
   if member op ["Swizzle";"RelaxedSwizzle"] then
     if w =? 8 then Success (pack 8 (map (fun i => if i <? 16 then lane 8 a i else 0) (lanes 8 b))) else unsupported else
   if String.eqb op "Shuffle" then
     if w =? 8 then
-      if forallb (fun i => Nat.ltb i 32) shuffle then
+      if forallb (fun i => N.ltb i 32) shuffle then
         if Nat.eqb (List.length shuffle) 16
-        then Success (pack 8 (map (fun n => let i := Z.of_nat n in if i <? 16 then lane 8 a i else lane 8 b (i-16)) shuffle))
+        then Success (pack 8 (map (fun n => let i := Z.of_N n in if i <? 16 then lane 8 a i else lane 8 b (i-16)) shuffle))
         else unsupported
       else failure (HostKind HostFailure) "nth"
     else unsupported else
@@ -85,7 +85,7 @@ Definition bitselect (a b mask : Z) := Z.lor (Z.land a mask) (Z.land b (Z.lxor m
 Definition replace_lane (w v i x : Z) :=
   let factor := pow2 (w*i) in
   v mod factor + wrap w x * factor + v / (factor*pow2 w) * (factor*pow2 w).
-Definition eval_vtestop (w : Z) (v : Z) : Outcome nat := checked_vec [v]
+Definition eval_vtestop (w : Z) (v : Z) : Outcome N := checked_vec [v]
   (if lane_width w then Success (bool_nat (forallb (fun x => negb (x =? 0)) (lanes w v))) else unsupported).
 Definition eval_vunop (w : Z) (floating : bool) (op : string) (v : Z) : Outcome Z := checked_vec [v]
   (if floating then
@@ -100,7 +100,7 @@ Definition eval_vrelop (w : Z) (floating : bool) (op : string) (a b : Z) : Outco
    else if lane_width w && negb ((w =? 64) && member op ["LtU";"LeU";"GtU";"GeU"]) then
     map_outcome (pack w) (traverse (fun i => map_outcome (fun (yes : bool) => if yes then pow2 w-1 else 0)
       (integer_compare w op (lane w a i) (lane w b i))) (indices w)) else unsupported).
-Definition eval_vbinop (w : Z) (floating : bool) (op : string) (shuffle : list nat) (a b : Z) : Outcome Z := checked_vec [a;b]
+Definition eval_vbinop (w : Z) (floating : bool) (op : string) (shuffle : list N) (a b : Z) : Outcome Z := checked_vec [a;b]
   (if floating then
     if float_width w && member op ["add";"sub";"mul";"div";"min";"max";"pmin";"pmax";"relaxedmin";"relaxedmax"]
     then Success (zip_lanes w (WasmFloat.binary w op) a b) else unsupported
@@ -124,7 +124,7 @@ Definition eval_vshiftop (w : Z) (op : string) (v n : Z) : Outcome Z := checked_
    else failure (HostKind HostConversion) "SIMD shift is not u32").
 Definition eval_vbitmaskop (w : Z) (v : Z) : Outcome Z := checked_vec [v]
   (if lane_width w then Success (fold_right Z.add 0 (map (fun i => (lane w v i / pow2 (w-1))*pow2 i) (indices w))) else unsupported).
-Definition eval_vvtestop (v : Z) : Outcome nat := checked_vec [v] (Success (bool_nat (negb (v =? 0)))).
+Definition eval_vvtestop (v : Z) : Outcome N := checked_vec [v] (Success (bool_nat (negb (v =? 0)))).
 Definition eval_vvunop (v : Z) : Outcome Z := checked_vec [v] (Success (Z.lxor v (pow2 128-1))).
 Definition eval_vvbinop (op : string) (a b : Z) : Outcome Z := checked_vec [a;b]
   (if String.eqb op "And" then Success (Z.land a b) else

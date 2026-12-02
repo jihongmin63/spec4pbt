@@ -125,7 +125,7 @@ and prem ctx scope p (next:scope -> action) : action =
           let body=collect ctx scope kind binding zipped context_body next in
           let first=List.hd collections in
           List.fold_right(fun xs (body:action) ->
-            {result=body.result;node=Match(E.primitive Bool "Nat.eqb"[E.primitive Nat "List.length"[first];E.primitive Nat "List.length"[xs]],
+            {result=body.result;node=Match(E.primitive Bool "N.eqb"[E.primitive Nat "(fun xs => N.of_nat (List.length xs))"[first];E.primitive Nat "(fun xs => N.of_nat (List.length xs))"[xs]],
                ["true",body;"false",E.error ~at:p.at body.result "StructureError" "premise iteration lengths differ"])}) (List.tl collections)body
       | Il.Opt ->
           let option_type=Option element_type in

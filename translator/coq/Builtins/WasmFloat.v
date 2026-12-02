@@ -158,23 +158,23 @@ Definition fma (width x y z : Z) :=
   convert intermediate width (of_ratio intermediate sign (Z.abs result) (dx*dy*dz)).
 (* Source fmag constructors are converted arithmetically, without imposing
    canonicality beyond the native final unsigned-word range check. *)
-Inductive Magnitude := Norm (m : nat) (e : Z) | Subnorm (m : nat) | Inf | Nan (m : nat).
+Inductive Magnitude := Norm (m : N) (e : Z) | Subnorm (m : N) | Inf | Nan (m : N).
 Definition encode_magnitude (width : Z) (mag : Magnitude) : Z :=
   match mag with
-  | Norm m e => (e+bias width) * pow2 (mantissa width) + Z.of_nat m
-  | Subnorm m => Z.of_nat m | Inf => infinity width | Nan m => infinity width + Z.of_nat m end.
+  | Norm m e => (e+bias width) * pow2 (mantissa width) + Z.of_N m
+  | Subnorm m => Z.of_N m | Inf => infinity width | Nan m => infinity width + Z.of_N m end.
 Definition encode (width : Z) (sign : bool) (mag : Magnitude) : Outcome Z :=
   let bits := signed_bits width sign (encode_magnitude width mag) in checked (valid_word width bits) bits.
 Definition decode (width bits : Z) : bool * Magnitude :=
   let frac := bits mod pow2 (mantissa width) in
   let exp := bits / pow2 (mantissa width) mod pow2 (exponent width) in
-  let mag := if exp =? 0 then Subnorm (Z.to_nat frac) else
-    if exp =? pow2 (exponent width)-1 then if frac =? 0 then Inf else Nan (Z.to_nat frac)
-    else Norm (Z.to_nat frac) (exp-bias width) in (negative width bits,mag).
-Definition of_bytes (width : Z) (bytes : list nat) : Outcome Z :=
+  let mag := if exp =? 0 then Subnorm (Z.to_N frac) else
+    if exp =? pow2 (exponent width)-1 then if frac =? 0 then Inf else Nan (Z.to_N frac)
+    else Norm (Z.to_N frac) (exp-bias width) in (negative width bits,mag).
+Definition of_bytes (width : Z) (bytes : list N) : Outcome Z :=
   checked (valid_bytes bytes) (wrap width (decode_bytes bytes)).
 Definition checked_binary (width : Z) (op : string) (x y : Z) : Outcome Z :=
   checked (valid_word width x && valid_word width y) (binary width op x y).
-Definition checked_compare (width : Z) (op : string) (x y : Z) : Outcome nat :=
+Definition checked_compare (width : Z) (op : string) (x y : Z) : Outcome N :=
   checked (valid_word width x && valid_word width y) (bool_nat (compare width op x y)).
 End WasmFloat.

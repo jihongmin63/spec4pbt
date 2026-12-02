@@ -1,7 +1,9 @@
+From Coq Require Import NArith.
 From Coq Require Import String List Bool ZArith.
 From ALCoq Require Import Values.
 From DataFixture Require Import Types_0000.
 Import ListNotations.
+Open Scope N_scope.
 Open Scope string_scope.
 
 Definition first_tree := g_fixture_record_tree "root" g_fixture_case_forest_x3a_0.
@@ -29,19 +31,19 @@ Example heterogeneous_prefix_order :
     (g_fixture_case_mixed_x3a_1 (g_fixture_case_broad_x3a_0 "a")) = Gt.
 Proof. reflexivity. Qed.
 
-Definition independent_capabilities : ValueOps nat :=
+Definition independent_capabilities : ValueOps N :=
   {| equal_value := fun _ _ => false; compare_value := fun _ _ => Eq;
      print_value := fun _ _ => "debug"; unparse_value := fun _ => Some "source" |}.
 Example polymorphic_equality_uses_equality :
-  g_fixture_type_tagged_equal nat independent_capabilities
+  g_fixture_type_tagged_equal N independent_capabilities
     (g_fixture_case_tagged_x3a_0 0) (g_fixture_case_tagged_x3a_0 0) = false.
 Proof. reflexivity. Qed.
 Example polymorphic_order_uses_order :
-  g_fixture_type_tagged_compare nat independent_capabilities
+  g_fixture_type_tagged_compare N independent_capabilities
     (g_fixture_case_tagged_x3a_0 0) (g_fixture_case_tagged_x3a_0 7) = Eq.
 Proof. reflexivity. Qed.
 Example polymorphic_record_containers :
-  g_fixture_type_box_equal nat nat_ops
+  g_fixture_type_box_equal N nat_ops
     (g_fixture_record_box 1 [2; 3] (Some 4))
     (g_fixture_record_box 1 [2; 3] (Some 4)) = true.
 Proof. reflexivity. Qed.

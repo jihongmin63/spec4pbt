@@ -1,8 +1,11 @@
+From Coq Require Import NArith.
 From Coq Require Import Arith String.
 From ALCoq Require Import Execution Values.
 From FixtureSpec.Generated Require Import InductiveRelations Relations_0000.
 From FixtureSpec Require Import DirectAutomation.
 Open Scope string_scope.
+
+Open Scope N_scope.
 
 Lemma identity_direct n s o t :
   g_fixture_rel_Identity_execute n s o t <-> o = Success n /\ t = s.

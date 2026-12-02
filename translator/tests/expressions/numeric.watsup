@@ -1,0 +1,25 @@
+var n : nat
+var i : int
+var t : text
+
+dec $large() : nat
+def $large() = 18446744073709551616
+
+dec $add(nat, nat) : nat
+def $add(n_a, n_b) = $(n_a + n_b)
+dec $multiply(nat, nat) : nat
+def $multiply(n_a, n_b) = $(n_a * n_b)
+dec $difference(nat, nat) : int
+def $difference(n_a, n_b) = $(n_a - n_b)
+dec $negative(nat) : int
+def $negative(n) = $(-n)
+dec $quotient(int, int) : int
+def $quotient(i_a, i_b) = $(i_a / i_b)
+dec $remainder(int, int) : int
+def $remainder(i_a, i_b) = $(i_a \ i_b)
+dec $less(nat, nat) : bool
+def $less(n_a, n_b) = $(n_a < n_b)
+dec $length(nat*) : nat
+def $length(n*) = |n*|
+dec $text_length(text) : nat
+def $text_length(t) = |t|
