@@ -1,8 +1,11 @@
+From Coq Require Import NArith.
 From Coq Require Import Arith List.
 Import ListNotations.
 From ALCoq Require Import Execution Values.
 From FixtureSpec.Generated Require Import References InductiveRelations.
 From FixtureSpec Require Import DirectAutomation.
+
+Open Scope N_scope.
 
 Lemma identity_direct n s o t :
   g_fixture_dec_identity_execute n s o t <-> o = Success n /\ t = s.
@@ -20,7 +23,7 @@ Lemma apply_source A B (reference : FunctionRef A B) input s o t :
 Proof. intro H. induction H. assumption. Qed.
 
 Lemma apply_reference_direct n s o t :
-  R_apply nat nat Ref_g_fixture_dec_identity n s o t <->
+  R_apply N N Ref_g_fixture_dec_identity n s o t <->
   o = Success n /\ t = s.
 Proof.
   split.
@@ -83,7 +86,7 @@ Proof.
 Qed.
 
 Lemma apply_direct n s o t :
-  g_fixture_dec_apply_execute nat nat_ops Ref_g_fixture_dec_identity n s o t <->
+  g_fixture_dec_apply_execute N nat_ops Ref_g_fixture_dec_identity n s o t <->
   o = Success n /\ t = s.
 Proof.
   split.

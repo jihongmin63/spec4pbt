@@ -1,9 +1,12 @@
+From Coq Require Import NArith.
 From Coq Require Import String List.
 From ALCoq Require Import Execution Values.
 From FixtureSpec Require Import Spec.
 From FixtureSpec.Generated Require Import InductiveRelations_0000.
 Import ListNotations.
 Open Scope string_scope.
+
+Open Scope N_scope.
 
 #[local] Hint Constructors
   g_fixture_dec_first_branch g_fixture_dec_first_scan g_fixture_dec_first_execute
@@ -76,7 +79,7 @@ Proof.
  match goal with Hmodel : @UnboundExternal _ _ _ _ _ _ _ |- _ => inversion Hmodel end.
 Qed.
 Example sink_unmatch :
-  g_fixture_dec_sink_execute nat nat_ops {| next_fresh := 0 |}
+  g_fixture_dec_sink_execute N nat_ops {| next_fresh := 0 |}
     Unmatch {| next_fresh := 0 |}.
 Proof. execute. Qed.
 Example negated_argument_unmatch :

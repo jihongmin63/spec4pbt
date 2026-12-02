@@ -7,11 +7,11 @@ Set Universe Polymorphism.
 Open Scope string_scope.
 Local Open Scope Z_scope.
 
-Definition sum_nat {Call} (xs : list nat) : Action Call nat := Return (fold_left Nat.add xs 0%nat).
-Definition max_nat {Call} (xs : list nat) : Action Call nat :=
-  match xs with [] => Unmatched | x :: rest => Return (fold_left Nat.max rest x) end.
-Definition min_nat {Call} (xs : list nat) : Action Call nat :=
-  match xs with [] => Unmatched | x :: rest => Return (fold_left Nat.min rest x) end.
+Definition sum_nat {Call} (xs : list N) : Action Call N := Return (fold_left N.add xs 0%N).
+Definition max_nat {Call} (xs : list N) : Action Call N :=
+  match xs with [] => Unmatched | x :: rest => Return (fold_left N.max rest x) end.
+Definition min_nat {Call} (xs : list N) : Action Call N :=
+  match xs with [] => Unmatched | x :: rest => Return (fold_left N.min rest x) end.
 Definition sum_int {Call} (xs : list Z) : Action Call Z := Return (fold_left Z.add xs 0).
 Definition max_int {Call} (xs : list Z) : Action Call Z :=
   Return (match xs with [] => 0 | x :: rest => fold_left Z.max rest x end).
@@ -36,13 +36,13 @@ Definition rev_ {Call A} (xs : list A) : Action Call (list A) := Return (rev xs)
 Definition concat_ {Call A} (xs : list (list A)) : Action Call (list A) := Return (List.concat xs).
 Definition distinct_ {Call A} (ops : ValueOps A) (xs : list A) : Action Call bool :=
   Return (Nat.eqb (List.length (canonical_set ops xs)) (List.length xs)).
-Definition partition_ {Call A} (xs : list A) (n : nat) : Action Call (list A * list A) :=
-  if Z.leb (Z.of_nat n) host_max then Return (firstn n xs, skipn n xs)
+Definition partition_ {Call A} (xs : list A) (n : N) : Action Call (list A * list A) :=
+  if Z.leb (Z.of_N n) host_max then Return (firstn (N.to_nat (N.min n (N.of_nat (List.length xs)))) xs, skipn (N.to_nat (N.min n (N.of_nat (List.length xs)))) xs)
   else host_error "partition_: Bigint.to_int_exn".
 Definition assoc_ {Call K V} (ops : ValueOps K) (key : K) (xs : list (K * V)) : Action Call (option V) :=
   Return (assoc_first (comparison_eq ops) key xs).
-Definition sort_ {Call A} (xs : list (nat * A)) : Action Call (list (nat * A)) :=
-  Return (stable_sort (fun x y => Nat.compare (fst x) (fst y)) xs).
+Definition sort_ {Call A} (xs : list (N * A)) : Action Call (list (N * A)) :=
+  Return (stable_sort (fun x y => N.compare (fst x) (fst y)) xs).
 Definition transpose_ {Call A} (rows : list (list A)) : Action Call (list (list A)) :=
   match rows with
   | [] => Return []

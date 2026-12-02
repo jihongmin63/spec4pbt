@@ -84,7 +84,7 @@ class CoqCodecTests(unittest.TestCase):
         run = Path(tempfile.mkdtemp(prefix='property-coq-codec.', dir=checks))
         text = 'quote " slash \\ controls ' + ''.join(map(chr, range(32))) + ' 한글 😀'
         leaf = {'type': 'tree', 'constructor': 'LEAF', 'args': [
-            {'type': 'nat', 'value': '12'},
+            {'type': 'nat', 'value': '18446744073709551616'},
             {'type': 'int', 'value': '-123456789012345678901234567890'},
             {'type': 'text', 'value': text}, {'type': 'bool', 'value': True}]}
         node = {'type': 'tree', 'constructor': 'NODE', 'args': [leaf, leaf]}
@@ -101,18 +101,18 @@ class CoqCodecTests(unittest.TestCase):
         probe = '''From Coq Require Import String Ascii Bool ZArith.
 Open Scope string_scope.
 Inductive CoqTree : Set :=
-| CoqLeaf : nat -> Z -> string -> bool -> CoqTree
+| CoqLeaf : N -> Z -> string -> bool -> CoqTree
 | CoqNode : CoqTree -> CoqTree -> CoqTree.
 Inductive CoqLeft : Set := CoqStop : CoqLeft | CoqLeftNext : CoqRight -> CoqLeft
 with CoqRight : Set := CoqRightNext : CoqLeft -> CoqTree -> CoqRight.
 Record Input := mkInput {
-  input_count : nat; input_debt : Z; input_message : string;
+  input_count : N; input_debt : Z; input_message : string;
   input_enabled : bool; input_value : CoqTree; input_chain : CoqLeft
 }.
 Inductive predicate : Input -> Prop := precondition : forall i, predicate i.
 ''' + codec.render_input_codec(FIELDS, SCHEMA) + f'''
 Definition sample_text : string := {coq_text(text)}.
-Definition sample_leaf := CoqLeaf 12 (-123456789012345678901234567890)%Z sample_text true.
+Definition sample_leaf := CoqLeaf 18446744073709551616%N (-123456789012345678901234567890)%Z sample_text true.
 Definition sample_tree := CoqNode sample_leaf sample_leaf.
 Definition sample := mkInput 0 123456789012345678901234567890%Z sample_text false
   sample_tree (CoqLeftNext (CoqRightNext CoqStop sample_tree)).

@@ -149,11 +149,12 @@ rule Goal/main: |- x
         # the state carried through their successive fresh calls.
         (directory / 'Original.v').write_text(original)
         (directory / 'Check.v').write_text('''
-From Coq Require Import String.
+From Coq Require Import String NArith.
 From ALCoq Require Import Execution Values.
 From P4Spec.Generated Require Import InductiveRelations.
 Require Import Original.
 Open Scope string_scope.
+Open Scope N_scope.
 Example generated_pre : predicate (mkInput 0).
 Proof. econstructor; repeat econstructor. Qed.
 Example source_pre : exists final,

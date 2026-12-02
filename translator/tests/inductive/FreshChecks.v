@@ -1,9 +1,12 @@
+From Coq Require Import NArith.
 From Coq Require Import String Arith.
 From ALCoq Require Import Execution Values.
 From ALCoq.Builtins Require Import P4.
 From P4Spec.Generated Require Import InductiveRelations Relations_0000.
 From P4Spec Require Import DirectAutomation.
 Open Scope string_scope.
+
+Open Scope N_scope.
 
 Definition state n : State := {| next_fresh := n |}.
 

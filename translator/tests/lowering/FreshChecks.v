@@ -1,3 +1,4 @@
+From Coq Require Import NArith.
 From Coq Require Import String List ZArith.
 From ALCoq Require Import Execution Values.
 From P4Spec Require Import Spec.
@@ -7,6 +8,8 @@ Open Scope string_scope.
 
 Ltac execute :=
   solve [repeat (first [solve [reflexivity] | solve [econstructor; reflexivity] | econstructor])].
+
+Open Scope N_scope.
 
 Example failed_path_consumes_fresh :
  g_p4_rel_Paths_execute 0 {| next_fresh := 0 |}

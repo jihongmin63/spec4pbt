@@ -10,7 +10,7 @@ let fail (d:Context.declaration) reason = raise (Unsupported {stage="builtin-was
 let par s = "(" ^ s ^ ")"
 let app f xs = if xs=[] then f else par (String.concat " " (f::List.map par xs))
 let quote = Emit_data.quote
-let nat_z x = app "Z.of_nat" [x]
+let nat_z x = app "Z.of_N" [x]
 let map f x = app "WasmScalar.map_outcome" [f;x]
 let bind x f = app "WasmScalar.bind_outcome" [x;par("fun " ^ fst f ^ " => " ^ snd f)]
 let success x = app "Success" [x]
@@ -60,7 +60,7 @@ let prefix ctx =
     let bits=if label="F32" then app "to32"[x] else if label="F64" then app "to64"[x] else success(nat_z x) in
     map (par("fun bits => {| WasmExecution.num_tag := " ^ tag label ^ "; WasmExecution.num_bits := bits |}")) bits) in
   let from_num="match WasmExecution.num_tag v with " ^ String.concat " " (List.map(fun label->
-    "| " ^ tag label ^ " => " ^ app(ctor ctx "op" label)[app (if label="F32" then "from32" else if label="F64" then "from64" else "Z.to_nat")["WasmExecution.num_bits v"]])["I32";"I64";"F32";"F64"]) ^ " end" in
+    "| " ^ tag label ^ " => " ^ app(ctor ctx "op" label)[app (if label="F32" then "from32" else if label="F64" then "from64" else "Z.to_N")["WasmExecution.num_bits v"]])["I32";"I64";"F32";"F64"]) ^ " end" in
   let from_result="match v with | WasmExecution.NumTrap => " ^ ctor ctx "numresult" "NumTrap" ^
     " | WasmExecution.NumValue n => " ^ app(ctor ctx "numresult" "NumValue")[app "from_num"["n"]] ^ " end" in
   let types=["mag_to","fun (v : "^typename ctx "fmag"^") : WasmFloat.Magnitude => "^mag_to;
@@ -73,7 +73,7 @@ let prefix ctx =
     "from_num","fun (v : WasmExecution.Num) : "^typename ctx "num_"^" => "^from_num;
     "from_result","fun (v : WasmExecution.NumResult) : "^typename ctx "numresult"^" => "^from_result;
     "to_vec","fun (v : "^typename ctx "vec_"^") : Z => "^matching ctx "vecop" "v" (fun _ xs->nat_z(one xs));
-    "from_vec","fun (v : Z) : "^typename ctx "vec_"^" => "^app(ctor ctx "vecop" "V128")[app "Z.to_nat"["v"]];
+    "from_vec","fun (v : Z) : "^typename ctx "vec_"^" => "^app(ctor ctx "vecop" "V128")[app "Z.to_N"["v"]];
     "pack_bits","fun (v : "^typename ctx "packtype"^") : Z => "^matching ctx "packtype" "v" (fun l _->String.sub l 1 (String.length l-1));
     "extension","fun (v : "^typename ctx "extension"^") : bool => "^matching ctx "extension" "v" (fun l _->string_of_bool(l="SX"));
     "numtype","fun (v : "^typename ctx "numtype"^") : WasmExecution.NumTag => "^matching ctx "numtype" "v" (fun l _->tag l);

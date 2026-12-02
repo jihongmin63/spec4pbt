@@ -121,6 +121,7 @@ def run(suite: str, backend: Path, run_dir: Path | None = None) -> Path:
                 case(name, name, driver.verify_inputs(ROOT, profile), data_only=True)
         elif suite == 'expressions':
             case('operations', 'fixture', [tests / 'expressions/operations.watsup'], tests / 'expressions/OperationsChecks.v')
+            case('numeric', 'fixture', [tests / 'expressions/numeric.watsup'], tests / 'expressions/NumericChecks.v')
         elif suite == 'lowering':
             case('sequential', 'fixture', [tests / 'lowering/sequential.watsup'], tests / 'lowering/SequentialChecks.v')
             case('fresh', 'p4', [tests / 'lowering/fresh.watsup'], tests / 'lowering/FreshChecks.v')

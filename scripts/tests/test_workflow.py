@@ -89,19 +89,19 @@ Qed.
         driver.compile_generated(source, 'fixture', run, {'commands': []})
         probe = run / 'Probe.v'
         probe.write_text('''From QuickChick Require Import QuickChick.
-From Coq Require Import Arith List Bool.
+From Coq Require Import Arith NArith List Bool.
 From ALCoq Require Import Execution.
 From FixtureSpec.Generated Require Import InductiveRelations_0000.
 Import ListNotations QcDefaultNotation.
 Open Scope qc_scope.
 Require Extraction.
-Record Input := mkInput { input_x : nat }.
+Record Input := mkInput { input_x : N }.
 #[global] Instance inputShow : Show Input := {| show := fun i => show (input_x i) |}.
 Inductive predicate : Input -> Prop :=
 | precondition : forall x y final,
     g_fixture_rel_Identity_execute x {| next_fresh := 0 |} (Success y) final ->
     predicate (mkInput x).
-Definition encode_input (i : Input) : nat := input_x i.
+Definition encode_input (i : Input) : N := input_x i.
 Theorem generator_factory : forall x : Input, predicate x -> true = true.
 Proof.
   quickchick 2.
@@ -122,9 +122,10 @@ Print Assumptions generator_factory.
         prop = run / 'property'
         (prop / 'candidates/v001').mkdir(parents=True)
         (prop / 'Original.v').write_text('''From QuickChick Require Import QuickChick.
+From Coq Require Import NArith.
 From ALCoq Require Import Execution.
 From FixtureSpec.Generated Require Import InductiveRelations_0000.
-Record Input := mkInput { input_x : nat }.
+Record Input := mkInput { input_x : N }.
 #[global] Instance inputShow : Show Input := {| show := fun i => show (input_x i) |}.
 Inductive predicate : Input -> Prop :=
 | precondition : forall x y final,

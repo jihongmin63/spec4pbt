@@ -1,8 +1,11 @@
+From Coq Require Import NArith.
 From Coq Require Import Arith ZArith Lia String.
 From ALCoq Require Import Execution Values.
 From FixtureSpec.Generated Require Import Casts References InductiveRelations Relations_0000.
 From FixtureSpec Require Import DirectAutomation.
 Open Scope string_scope.
+
+Open Scope N_scope.
 
 Definition division_error : ExecutionError :=
   error_at "@WORKSPACE@/translator/tests/inductive/control.watsup:4.16-4.24"
@@ -50,36 +53,41 @@ Proof.
   - intros [-> ->]. try unfold division_error. direct_construct.
 Qed.
 
-Definition left_value n := if Nat.even n then 10 else 20.
-Definition right_value n := if Nat.even n then 20 else 10.
+Definition left_value n : N := if N.even n then 10 else 20.
+Definition right_value n : N := if N.even n then 20 else 10.
 
-Lemma left_value_succ n : left_value (S n) = right_value n.
+Lemma left_value_succ n : left_value (N.succ n) = right_value n.
 Proof.
-  unfold left_value, right_value. rewrite Nat.even_succ, <- Nat.negb_even.
-  now destruct (Nat.even n).
+  unfold left_value, right_value. rewrite N.even_succ, <- N.negb_even.
+  now destruct (N.even n).
 Qed.
 
-Lemma right_value_succ n : right_value (S n) = left_value n.
+Lemma right_value_succ n : right_value (N.succ n) = left_value n.
 Proof.
-  unfold left_value, right_value. rewrite Nat.even_succ, <- Nat.negb_even.
-  now destruct (Nat.even n).
+  unfold left_value, right_value. rewrite N.even_succ, <- N.negb_even.
+  now destruct (N.even n).
 Qed.
 
 Lemma predecessor_cast n :
-  g_fixture_cast_0 (Z.sub (Z.of_nat (S n)) (Z.of_nat 1)) = Some n.
+  g_fixture_cast_0 (Z.sub (Z.of_N (N.succ n)) (Z.of_N 1)) = Some n.
 Proof.
   unfold g_fixture_cast_0.
-  replace (Z.sub (Z.of_nat (S n)) (Z.of_nat 1)) with (Z.of_nat n) by lia.
-  rewrite (proj2 (Z.leb_le 0 (Z.of_nat n)) (Nat2Z.is_nonneg n)).
-  now rewrite Nat2Z.id.
+  replace (Z.sub (Z.of_N (N.succ n)) (Z.of_N 1)) with (Z.of_N n) by (rewrite N2Z.inj_succ; lia).
+  rewrite (proj2 (Z.leb_le 0 (Z.of_N n)) (N2Z.is_nonneg n)).
+  now rewrite N2Z.id.
 Qed.
 
 #[local] Hint Extern 0 (_ = _) => rewrite predecessor_cast; reflexivity : direct.
 
+Lemma successor_nonzero n : equal_value nat_ops (N.succ n) 0%N = false.
+Proof. apply N.eqb_neq. apply N.succ_0_discr. Qed.
+#[local] Hint Extern 0 (_ = _) => rewrite successor_nonzero; reflexivity : direct.
+
 (* Discharge clauses whose guards are false for a successor input. *)
 Ltac successor_guards :=
+  rewrite ?successor_nonzero in *;
   repeat match goal with
-  | H : context [g_fixture_cast_0 (Z.sub (Z.of_nat (S ?k)) (Z.of_nat 1))] |- _ =>
+  | H : context [g_fixture_cast_0 (Z.sub (Z.of_N (N.succ ?k)) (Z.of_N 1))] |- _ =>
       rewrite (predecessor_cast k) in H
   end;
   repeat match goal with
@@ -96,7 +104,7 @@ Theorem mutual_calls_alternate n :
   (forall s o t, g_fixture_dec_right_execute n s o t <->
      o = Success (right_value n) /\ t = s).
 Proof.
-  induction n as [|n [IHleft IHright]].
+  induction n as [|n [IHleft IHright]] using N.peano_ind.
   - split; intros s o t; split.
     all: try solve [intro H; repeat (invert_generated; cbn in *; try discriminate); auto].
     all: intros [-> ->]; unfold left_value, right_value; direct_construct.

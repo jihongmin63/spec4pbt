@@ -1,3 +1,4 @@
+From Coq Require Import NArith.
 From Coq Require Import List String Arith ZArith.
 From ALCoq Require Import Execution Values.
 From ALCoq.Builtins Require Import P4 Common.
@@ -6,6 +7,8 @@ Import ListNotations.
 From P4Spec Require Import DirectAutomation.
 Open Scope string_scope.
 Set Universe Polymorphism.
+
+Open Scope N_scope.
 
 Definition returned {Call A} (action : Action Call A) : option A :=
   match action in Action _ T return option T with
@@ -27,13 +30,13 @@ Qed.
 
 Lemma max_nonempty x xs s o t :
   g_p4_dec_max_x5f_nat_execute (x :: xs) s o t <->
-  o = Success (fold_left Nat.max xs x) /\ t = s.
+  o = Success (fold_left N.max xs x) /\ t = s.
 Proof.
   split.
   - intro H. inversion H; subst; cbn [P4.max_nat] in *;
       try discriminate.
     rewrite map_identity in H0.
-    apply (f_equal (@returned Call nat)) in H0. cbn in H0.
+    apply (f_equal (@returned Call N)) in H0. cbn in H0.
     injection H0 as E. subst. split; reflexivity.
   - intros [-> ->]. apply direct_case_3.
     cbn [P4.max_nat]. rewrite map_identity. reflexivity.

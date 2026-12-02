@@ -30,7 +30,7 @@ let record_fields ctx name arguments =
 
 let numeric_operand ctx optyp value =
   if optyp = `IntT && unfold_type ctx value.typ = Nat then
-    {typ=Int;term=Primitive("Z.of_nat",[value])} else value
+    {typ=Int;term=Primitive("Z.of_N",[value])} else value
 
 let note ctx e = typ ctx (e.note $ e.at)
 let lit typ code = {typ;term=Literal code}
@@ -79,12 +79,14 @@ let rec lower_exn ctx scope e : action =
   | Some var -> ret(find_variable scope e.at (source_var_key var))
   | None -> match e.it with
   | Il.BoolE value -> ret(lit result (string_of_bool value))
-  | Il.NumE (`Nat n) -> ret(lit result ("(" ^ Bigint.to_string n ^ ")%nat"))
+  | Il.NumE (`Nat n) -> ret(lit result ("(" ^ Bigint.to_string n ^ ")%N"))
   | Il.NumE (`Int n) -> ret(lit result ("(" ^ Bigint.to_string n ^ ")%Z"))
   | Il.TextE value -> ret(lit result (Emit_data.quote value))
   | Il.VarE _ -> assert false
-  | Il.UnE(op,_,x) -> using(lower x)(fun x->ret(primitive result (match op with `NotOp->"negb"|`PlusOp->"(fun x => x)"|`MinusOp->
-      (if unfold_type ctx x.typ=Nat then "(fun n => Z.opp (Z.of_nat n))" else "Z.opp")) [x]))
+  (* The pinned frontend can leave the operand's Nat note on unary minus.
+     Its numeric evaluator returns Int; keep the lowered result authoritative. *)
+  | Il.UnE(op,_,x) -> using(lower x)(fun x->ret(primitive (if op=`MinusOp then Int else result) (match op with `NotOp->"negb"|`PlusOp->"(fun x => x)"|`MinusOp->
+      (if unfold_type ctx x.typ=Nat then "(fun n => Z.opp (Z.of_N n))" else "Z.opp")) [x]))
   | Il.BinE(op,optyp,a,b) ->
       let nat_add_one = op=`AddOp && optyp=`NatT &&
         (match b.it with
@@ -97,18 +99,18 @@ let rec lower_exn ctx scope e : action =
         | `DivOp | `ModOp -> option_result ~kind:"HostAssertion" result (primitive (Option result)
             (match op,int with `DivOp,false->"divide_nat"|`DivOp,true->"divide_int"|_,false->"remainder_nat"|_->"remainder_int") [a;b])
         | `PowOp -> error result "HostAssertion" "PowOp is rejected by the pinned native numeric evaluator"
-        | `AddOp when nat_add_one -> ret (primitive result "S" [a])
+        | `AddOp when nat_add_one -> ret (primitive result "N.succ" [a])
         | _ -> ret(primitive result (match op with
             | `AndOp->"andb"|`OrOp->"orb"|`ImplOp->"(fun a b => orb (negb a) b)"|`EquivOp->"Bool.eqb"
-            | `AddOp->if int then "Z.add" else "Nat.add"
+            | `AddOp->if int then "Z.add" else "N.add"
             | `SubOp->if int then "Z.sub" else "subtract_nat"
-            | `MulOp->if int then "Z.mul" else "Nat.mul"|_->assert false)[a;b]))
+            | `MulOp->if int then "Z.mul" else "N.mul"|_->assert false)[a;b]))
       | _->assert false)
   | Il.CmpE(op,optyp,a,b) -> using_all[lower a;lower b](function
       | [a;b] -> let a=numeric_operand ctx optyp a and b=numeric_operand ctx optyp b in
         let cmp = match op with
           | `EqOp | `NeOp -> primitive Bool ("equal_value " ^ Emit_data.ops_expr a.typ)[a;b]
-          | _ -> primitive Bool ((if optyp=`IntT then "Z." else "Nat.") ^
+          | _ -> primitive Bool ((if optyp=`IntT then "Z." else "N.") ^
               (match op with `LtOp|`GtOp->"ltb"|`LeOp|`GeOp->"leb"|_->assert false))
               (if op=`GtOp || op=`GeOp then [b;a] else [a;b]) in
         ret(if op=`NeOp then primitive Bool "negb"[cmp] else cmp)
@@ -126,7 +128,7 @@ let rec lower_exn ctx scope e : action =
   | Il.DotE(base,atom) -> let name,ts=variant ctx (base.note $ base.at) in
       using(lower base)(fun value->ret(primitive result (Data.field_name ctx name atom)
         (List.map(fun t->lit Unit (Emit_data.render_type(typ ctx t)))ts @ [value])))
-  | Il.LenE base -> using(lower base)(fun value->ret(primitive Nat (if is_text ctx value.typ then "String.length" else "List.length")[value]))
+  | Il.LenE base -> using(lower base)(fun value->ret(primitive Nat (if is_text ctx value.typ then "(fun s => N.of_nat (String.length s))" else "(fun xs => N.of_nat (List.length xs))")[value]))
   | Il.IdxE(base,index) -> using_all[lower base;lower_index ctx scope index](function[base;index]->
       option_result result(primitive(Option result)(if is_text ctx base.typ then "index_text" else "index_list")[base;index])|_->assert false)
   | Il.SliceE(base,start,count) -> using_all[lower base;lower_index ctx scope start;lower_index ctx scope count](function[base;start;count]->
@@ -158,8 +160,9 @@ let rec lower_exn ctx scope e : action =
                 {result;node=Invoke{target="#apply";type_arguments=[];arguments=[reference;input];result}}
             | _->fail e.at "CallE" "callback reference has incompatible signature"))
   | Il.UpCastE(target,x) | Il.DownCastE(target,x) ->
-      let helper=Casts.request ctx ~source:(x.note $ x.at) ~target in
-      using(lower x)(fun value->option_result result(primitive(Option result)helper[value]))
+      using(lower x)(fun value->
+        let helper=Casts.head (Casts.register ctx value.typ (typ ctx target)) in
+        option_result result(primitive(Option result)helper[value]))
   | Il.SubE(x,_,check) -> using(lower x)(fun value->ret(subcheck ctx (x.note $ x.at) check value))
   | Il.UpdE(base,path,replacement) -> using_all[lower base;lower replacement](function
       | [base;replacement] -> update_path ctx scope base path replacement
@@ -168,7 +171,7 @@ let rec lower_exn ctx scope e : action =
 and lower_index ctx scope expression =
   using(lower_exn ctx scope expression)(fun value ->
     let within_host_range=primitive Bool "Z.leb"
-      [primitive Int "Z.of_nat" [value];lit Int "(4611686018427387903)%Z"] in
+      [primitive Int "Z.of_N" [value];lit Int "(4611686018427387903)%Z"] in
     {result=value.typ;node=Match(within_host_range,["true",ret value;
       "false",error ~at:expression.at value.typ "HostConversion" "index exceeds the pinned OCaml int range"])})
 and subcheck ctx source check value =
@@ -229,7 +232,7 @@ and update_path ctx scope base path replacement =
           using selected (fun selected -> finish (ret selected)(fun new_value ->
             let replacement = if is_text ctx parent_value.typ then new_value else
               lit (List new_value.typ) ("[" ^ Render.expression new_value ^ "]") in
-            using(splice_result ~at:path.at ctx parent_value index_value (lit Nat "1%nat") replacement)rebuild)))))
+            using(splice_result ~at:path.at ctx parent_value index_value (lit Nat "1%N") replacement)rebuild)))))
   | Il.SliceP(parent,start,count) -> walk parent current(fun parent_read rebuild -> using parent_read (fun parent_value ->
       using_all[lower_index ctx scope start;lower_index ctx scope count](function
         | [start;count] ->
@@ -261,7 +264,7 @@ and lower_iteration ctx scope result inner kind vars =
       let action={result;node=Traverse(row,zipped,body)} in
       let first=List.hd collections in
       List.fold_right(fun x rest ->
-        let condition=primitive Bool "Nat.eqb"[primitive Nat "List.length"[first];primitive Nat "List.length"[x]] in
+        let condition=primitive Bool "N.eqb"[primitive Nat "(fun xs => N.of_nat (List.length xs))"[first];primitive Nat "(fun xs => N.of_nat (List.length xs))"[x]] in
         {result;node=Match(condition,["true",rest;"false",error ~at:inner.at result "StructureError" "iteration lengths differ"])})(List.tl collections)action
   | Il.Opt ->
       let all_some=Render.tuple(List.map(fun n->"Some " ^ Render.identifier n)pattern_names) in

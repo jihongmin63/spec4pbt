@@ -22,29 +22,29 @@ let () =
  let num tag x=c "op" tag [x] and vec x=c "vecop" "V128" [x] in
  let lane shape op=c "vecop" "V128" [c "laneop" shape [op]] in
  let i32op family op=c "op" "I32" [c family op []] in
- let source_float_zero=c "f32" "POS" [c "fmag" "SUBNORM" ["0%nat"]] in
- let failed_binary="B_eval_binop "^i32op "ibinop" "IAdd"^" "^num "I64" "1%nat"^" "^num "I32" "2%nat" in
+ let source_float_zero=c "f32" "POS" [c "fmag" "SUBNORM" ["0%N"]] in
+ let failed_binary="B_eval_binop "^i32op "ibinop" "IAdd"^" "^num "I64" "1%N"^" "^num "I32" "2%N" in
  let examples=[
-  "wrapper_scalar", "B_i32_add 1 2", "Return 3%nat";
+  "wrapper_scalar", "B_i32_add 1 2", "Return 3%N";
   "wrapper_shift_clamp", "B_lsl_ 1%Z (-1)%Z", "Return 1%Z";
   "wrapper_float_zero", "B_f32_add "^source_float_zero^" "^source_float_zero, "Return "^source_float_zero;
-  "wrapper_num_test", "B_eval_testop "^i32op "itestop" "Eqz"^" "^num "I32" "0%nat", "Return 1%nat";
-  "wrapper_num_binary", "B_eval_binop "^i32op "ibinop" "IAdd"^" "^num "I32" "1%nat"^" "^num "I32" "2%nat", "Return "^c "numresult" "NumValue" [num "I32" "3%nat"];
-  "wrapper_num_trap", "B_eval_binop "^i32op "ibinop" "IDivU"^" "^num "I32" "1%nat"^" "^num "I32" "0%nat", "Return "^c "numresult" "NumTrap" [];
+  "wrapper_num_test", "B_eval_testop "^i32op "itestop" "Eqz"^" "^num "I32" "0%N", "Return 1%N";
+  "wrapper_num_binary", "B_eval_binop "^i32op "ibinop" "IAdd"^" "^num "I32" "1%N"^" "^num "I32" "2%N", "Return "^c "numresult" "NumValue" [num "I32" "3%N"];
+  "wrapper_num_trap", "B_eval_binop "^i32op "ibinop" "IDivU"^" "^num "I32" "1%N"^" "^num "I32" "0%N", "Return "^c "numresult" "NumTrap" [];
   "wrapper_num_wrong_operand_unmatches", failed_binary, "Unmatched";
-  "wrapper_slice_out_of_bounds_unmatches", "B_slice_bytes [1%nat] 1%nat 1%nat", "Unmatched";
-  "wrapper_replace_out_of_bounds_unmatches", "B_replace_bytes [] 1%nat []", "Unmatched";
-  "wrapper_vec_binary", "B_eval_vbinop "^lane "I8x16" (c "vibinop" "Add" [])^" "^vec "1%nat"^" "^vec "2%nat", "Return "^vec "3%nat";
-  "wrapper_vec_shift", "B_eval_vshiftop "^lane "I8x16" (c "vishiftop" "Shl" [])^" "^vec "1%nat"^" "^num "I32" "257%nat", "Return "^vec "2%nat";
-  "wrapper_vec_ternary", "B_eval_vternop "^lane "F32x4" (c "vfternop" "RelaxedMadd" [])^" "^vec "0%nat"^" "^vec "0%nat"^" "^vec "0%nat", "Return "^vec "0%nat";
-  "wrapper_memory_load", "B_eval_load_num "^Render.apply(Data.record_constructor ctx "memop")[c "numtype" "I32T" [];"0%nat";"0%nat";"None"]^" [1%nat]", "Return "^num "I32" "1%nat";
-  "wrapper_memory_store", "B_eval_store_vec "^Render.apply(Data.record_constructor ctx "memop")[c "vectype" "V128T" [];"0%nat";"0%nat";c "void" "VOID" []]^" "^vec "0%nat", "Return (repeat 0%nat 16)";
+  "wrapper_slice_out_of_bounds_unmatches", "B_slice_bytes [1%N] 1%N 1%N", "Unmatched";
+  "wrapper_replace_out_of_bounds_unmatches", "B_replace_bytes [] 1%N []", "Unmatched";
+  "wrapper_vec_binary", "B_eval_vbinop "^lane "I8x16" (c "vibinop" "Add" [])^" "^vec "1%N"^" "^vec "2%N", "Return "^vec "3%N";
+  "wrapper_vec_shift", "B_eval_vshiftop "^lane "I8x16" (c "vishiftop" "Shl" [])^" "^vec "1%N"^" "^num "I32" "257%N", "Return "^vec "2%N";
+  "wrapper_vec_ternary", "B_eval_vternop "^lane "F32x4" (c "vfternop" "RelaxedMadd" [])^" "^vec "0%N"^" "^vec "0%N"^" "^vec "0%N", "Return "^vec "0%N";
+  "wrapper_memory_load", "B_eval_load_num "^Render.apply(Data.record_constructor ctx "memop")[c "numtype" "I32T" [];"0%N";"0%N";"None"]^" [1%N]", "Return "^num "I32" "1%N";
+  "wrapper_memory_store", "B_eval_store_vec "^Render.apply(Data.record_constructor ctx "memop")[c "vectype" "V128T" [];"0%N";"0%N";c "void" "VOID" []]^" "^vec "0%N", "Return (repeat 0%N 16)";
  ] in
  let proofs=List.map(fun(n,l,r)->"Example "^n^" : ("^l^") = ("^r^"). Proof. vm_compute. reflexivity. Qed.\n")examples in
  let boundary_proofs=
-  "Example wrapper_slice_sum_overflow n : Z.of_nat n = 4611686018427387903%Z -> B_slice_bytes [] n 1%nat = Raise (primitive_error (HostKind HostInvalidArgument) \"Value_array.sub\").\n"^
+  "Example wrapper_slice_sum_overflow n : Z.of_N n = 4611686018427387903%Z -> B_slice_bytes [] n 1%N = Raise (primitive_error (HostKind HostInvalidArgument) \"Value_array.sub\").\n"^
   "Proof. intro H. unfold B_slice_bytes, WasmScalar.slice_bytes. rewrite H. reflexivity. Qed.\n"^
-  "Example wrapper_replace_sum_overflow n : Z.of_nat n = 4611686018427387903%Z -> B_replace_bytes [] n [7%nat] = Raise (primitive_error (HostKind HostInvalidArgument) \"Value_array.replace_slice\").\n"^
+  "Example wrapper_replace_sum_overflow n : Z.of_N n = 4611686018427387903%Z -> B_replace_bytes [] n [7%N] = Raise (primitive_error (HostKind HostInvalidArgument) \"Value_array.replace_slice\").\n"^
   "Proof. intro H. unfold B_replace_bytes, WasmScalar.replace_bytes. rewrite H. reflexivity. Qed.\n" in
  let bad_profile={ctx with Context.profile={name="p4"}} in
  let d=List.hd ds in

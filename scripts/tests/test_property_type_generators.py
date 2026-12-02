@@ -85,7 +85,7 @@ let () =
         fields = [{'name': 'left', 'type': 'left'}, {'name': 'right', 'type': 'right'}]
         source = PRELUDE + '''
 Inductive CoqTree : Set :=
-| CoqLeaf : nat -> Z -> string -> bool -> CoqTree
+| CoqLeaf : N -> Z -> string -> bool -> CoqTree
 | CoqNode : CoqTree -> CoqTree -> CoqTree.
 Inductive CoqLeft : Set := CoqStop : CoqLeft | CoqLeftNext : CoqRight -> CoqLeft
 with CoqRight : Set := CoqRightNext : CoqLeft -> CoqTree -> CoqRight.

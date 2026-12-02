@@ -116,9 +116,9 @@ Fixpoint property_json_escape (s : string) : string :=
   end.
 Definition property_json_quote (s : string) : string :=
   String.append DELIMITER (String.append (property_json_escape s) DELIMITER).
-Definition property_json_nat (n : nat) : string :=
+Definition property_json_nat (n : N) : string :=
   String.append NAT_PREFIX
-    (String.append (NilZero.string_of_uint (Nat.to_uint n)) NUMBER_SUFFIX).
+    (String.append (NilZero.string_of_uint (N.to_uint n)) NUMBER_SUFFIX).
 Definition property_json_int (n : Z) : string :=
   String.append INT_PREFIX
     (String.append (NilZero.string_of_int (Z.to_int n)) NUMBER_SUFFIX).
@@ -280,7 +280,7 @@ def _render_adt_generators(type_schema, ranks):
     bases = {name: f'property_gen_base_{index}'
              for index, name in enumerate(sorted(type_schema))}
     types = {name: declaration['coq_type'] for name, declaration in type_schema.items()}
-    types.update(nat='nat', int='Z', text='string', bool='bool')
+    types.update(nat='N', int='Z', text='string', bool='bool')
     lines = []
     # A member of a mutual group need not have a constructor without a recursive
     # field. Its size-zero generator uses a finite tree through lower rank types.

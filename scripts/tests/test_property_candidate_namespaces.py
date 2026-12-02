@@ -49,9 +49,10 @@ class CandidateNamespaceTests(unittest.TestCase):
         self.spec = self.directory / 'specification'
         self.prop.mkdir()
         (self.prop / 'Original.v').write_text('''From QuickChick Require Import QuickChick.
-Definition Input := nat.
+From Coq Require Import NArith.
+Definition Input := N.
 Definition encode_input (x : Input) : string := show x.
-Inductive predicate : Input -> Prop := | any : forall (x : nat), predicate x.
+Inductive predicate : Input -> Prop := | any : forall (x : N), predicate x.
 ''')
         self.candidate('v001', 'Property.Original')
         self.candidate('v002', 'Property.candidates.v001.Candidate', helper=True)
@@ -84,7 +85,7 @@ Inductive predicate : Input -> Prop := | any : forall (x : nat), predicate x.
     def candidate(self, version, previous, helper=False):
         path = self.prop / 'candidates' / version
         path.mkdir(parents=True)
-        imports = f'Require Import Property.Original {previous}.\n'
+        imports = f'From Coq Require Import NArith.\nRequire Import Property.Original {previous}.\n'
         if helper:
             namespace = f'Candidate{version.capitalize()}Spec'
             profile = f'candidate_{version}'
@@ -96,7 +97,7 @@ Inductive predicate : Input -> Prop := | any : forall (x : nat), predicate x.
             imports += (f'From {namespace}.Generated Require Import InductiveRelations_0000.\n'
                         'From ALCoq Require Import Execution.\n')
             predicate = f'''Inductive predicate : Original.Input -> Prop :=
-| step : forall (x y : nat) (final : State),
+| step : forall (x y : N) (final : State),
     {previous}.predicate x ->
     g_candidate_x5f_{version}_rel_Helper_execute x {{| next_fresh := 0 |}} (Success y) final ->
     predicate x.
@@ -109,7 +110,7 @@ Qed.
 '''
         else:
             predicate = ('Inductive predicate : Original.Input -> Prop :=\n'
-                         '| any : forall (x : nat), predicate x.\n')
+                         '| any : forall (x : N), predicate x.\n')
             proof = 'Proof. intro x; split; intro H; constructor. Qed.\n'
         (path / 'Candidate.v').write_text(imports + predicate)
         (path / 'Equivalence.v').write_text(

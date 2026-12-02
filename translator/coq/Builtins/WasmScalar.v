@@ -15,7 +15,7 @@ Definition wrap (width value : Z) : Z := value mod pow2 width.
 Definition signed (width value : Z) : Z :=
   let v := wrap width value in if v <? pow2 (width - 1) then v else v - pow2 width.
 Definition valid_word (width value : Z) : bool := (0 <=? value) && (value <? pow2 width).
-Definition bool_nat (b : bool) : nat := if b then 1%nat else 0%nat.
+Definition bool_nat (b : bool) : N := if b then 1%N else 0%N.
 Definition failure {A} (kind : ErrorKind) (detail : string) : Outcome A :=
   Error (primitive_error kind detail).
 Definition lift {Call A} (result : Outcome A) : Action Call A :=
@@ -42,50 +42,50 @@ Definition type_error {A} : Outcome A := failure (HostKind HostTypeError) "numer
 Definition nth_error {A} (index : Z) : Outcome A :=
   if index <? 0 then failure (HostKind HostInvalidArgument) "List.nth"
   else failure (HostKind HostFailure) "nth".
-Definition scalar_binary (width : Z) (op : string) (a b : nat) : nat :=
-  Z.to_nat (wrap width (if String.eqb op "add" then Z.of_nat a + Z.of_nat b
-    else if String.eqb op "sub" then Z.of_nat a - Z.of_nat b else Z.of_nat a * Z.of_nat b)).
+Definition scalar_binary (width : Z) (op : string) (a b : N) : N :=
+  Z.to_N (wrap width (if String.eqb op "add" then Z.of_N a + Z.of_N b
+    else if String.eqb op "sub" then Z.of_N a - Z.of_N b else Z.of_N a * Z.of_N b)).
 (* Pinned wasm-ntt deliberately saturates positive lsl_ counts at 4096. *)
 Definition lsl_ (value count : Z) : Z := Z.shiftl value (Z.min 4096 (Z.max 0 count)).
-Definition byte_of_i32 (n : nat) := Z.to_nat (wrap 8 (Z.of_nat n)).
-Definition i31_of_i32 (n : nat) := Z.to_nat (wrap 31 (Z.of_nat n)).
+Definition byte_of_i32 (n : N) := Z.to_N (wrap 8 (Z.of_N n)).
+Definition i31_of_i32 (n : N) := Z.to_N (wrap 31 (Z.of_N n)).
 Definition i32_add := scalar_binary 32 "add".
 Definition i32_sub := scalar_binary 32 "sub".
 Definition i32_mul := scalar_binary 32 "mul".
 Definition i64_add := scalar_binary 64 "add".
 Definition i64_sub := scalar_binary 64 "sub".
 Definition i64_mul := scalar_binary 64 "mul".
-Definition i32_eqz (n : nat) := bool_nat (Nat.eqb n 0).
+Definition i32_eqz (n : N) := bool_nat (N.eqb n 0).
 Definition i64_eqz := i32_eqz.
-Definition i32_gt_u (a b : nat) := bool_nat (Nat.ltb b a).
-Definition i32_le_u (a b : nat) := bool_nat (Nat.leb a b).
+Definition i32_gt_u (a b : N) := bool_nat (N.ltb b a).
+Definition i32_le_u (a b : N) := bool_nat (N.leb a b).
 Definition i64_le_u := i32_le_u.
-Definition i32_le_s (a b : nat) := bool_nat (signed 32 (Z.of_nat a) <=? signed 32 (Z.of_nat b)).
-Definition i32_ne (a b : nat) := bool_nat (negb (Nat.eqb a b)).
-Definition i32_wrap_i64 (n : nat) := Z.to_nat (wrap 32 (Z.of_nat n)).
-Definition extend_s (src dst : Z) (n : nat) := Z.to_nat (wrap dst (signed src (Z.of_nat n))).
+Definition i32_le_s (a b : N) := bool_nat (signed 32 (Z.of_N a) <=? signed 32 (Z.of_N b)).
+Definition i32_ne (a b : N) := bool_nat (negb (N.eqb a b)).
+Definition i32_wrap_i64 (n : N) := Z.to_N (wrap 32 (Z.of_N n)).
+Definition extend_s (src dst : Z) (n : N) := Z.to_N (wrap dst (signed src (Z.of_N n))).
 Definition i32_extend_i8_s := extend_s 8 32.
 Definition i32_extend_i16_s := extend_s 16 32.
 Definition i31_get_s := extend_s 31 32.
-Fixpoint decode_bytes (bytes : list nat) : Z :=
-  match bytes with [] => 0 | b :: bs => Z.of_nat b + 256 * decode_bytes bs end.
-Definition valid_bytes (bytes : list nat) : bool := forallb (fun b => Nat.ltb b 256) bytes.
+Fixpoint decode_bytes (bytes : list N) : Z :=
+  match bytes with [] => 0 | b :: bs => Z.of_N b + 256 * decode_bytes bs end.
+Definition valid_bytes (bytes : list N) : bool := forallb (fun b => N.ltb b 256) bytes.
 Definition lane (width value index : Z) : Z := (value / pow2 (width * index)) mod pow2 width.
-Definition encode_bytes (count : nat) (value : Z) : list nat :=
-  map (fun i => Z.to_nat (lane 8 value (Z.of_nat i))) (seq 0 count).
-Definition bytes_of_i32 (n : nat) : list nat := encode_bytes 4 (Z.of_nat n).
+Definition encode_bytes (count : nat) (value : Z) : list N :=
+  map (fun i => Z.to_N (lane 8 value (Z.of_nat i))) (seq 0 count).
+Definition bytes_of_i32 (n : N) : list N := encode_bytes 4 (Z.of_N n).
 (* Native i32/i64_of_bytes accept arbitrary natural elements; no Char.chr conversion. *)
-Definition i32_of_bytes (bytes : list nat) : nat := Z.to_nat (wrap 32 (decode_bytes bytes)).
-Definition i64_of_bytes (bytes : list nat) : nat := Z.to_nat (wrap 64 (decode_bytes bytes)).
-Definition v128_of_bytes (bytes : list nat) : Outcome nat :=
-  checked (valid_bytes bytes) (Z.to_nat (decode_bytes bytes)).
+Definition i32_of_bytes (bytes : list N) : N := Z.to_N (wrap 32 (decode_bytes bytes)).
+Definition i64_of_bytes (bytes : list N) : N := Z.to_N (wrap 64 (decode_bytes bytes)).
+Definition v128_of_bytes (bytes : list N) : Outcome N :=
+  checked (valid_bytes bytes) (Z.to_N (decode_bytes bytes)).
 Definition machine_max : Z := host_int_max.
-Definition machine_nat (n : nat) := Z.of_nat n <=? machine_max.
+Definition machine_nat (n : N) := Z.of_N n <=? machine_max.
 Definition machine_index (n : Z) := (0 <=? n) && (n <=? machine_max).
-Definition zero_bytes (n : nat) : Outcome (list nat) := checked (machine_nat n) (repeat 0%nat n).
+Definition zero_bytes (n : N) : Outcome (list N) := checked (machine_nat n) (repeat 0%N (N.to_nat n)).
 (* repeat_byte preserves its input byte value, including noncanonical natural aliases. *)
-Definition repeat_byte (b n : nat) : Outcome (list nat) := checked (machine_nat n) (repeat b n).
-Definition slice_bytes_z (bytes : list nat) (offset count : Z) : Outcome (list nat) :=
+Definition repeat_byte (b n : N) : Outcome (list N) := checked (machine_nat n) (repeat b (N.to_nat n)).
+Definition slice_bytes_z (bytes : list N) (offset count : Z) : Outcome (list N) :=
   if machine_index offset && machine_index count then
     if host_sum_overflows offset count then
       failure (HostKind HostInvalidArgument) "Value_array.sub"
@@ -93,9 +93,9 @@ Definition slice_bytes_z (bytes : list nat) (offset count : Z) : Outcome (list n
     then Success (firstn (Z.to_nat count) (skipn (Z.to_nat offset) bytes))
     else failure ExternalAbort "slice_bytes out of bounds"
   else failure (HostKind HostConversion) "slice_bytes machine integer overflow".
-Definition slice_bytes (bytes : list nat) (offset count : nat) : Outcome (list nat) :=
-  slice_bytes_z bytes (Z.of_nat offset) (Z.of_nat count).
-Definition replace_bytes_z (bytes : list nat) (offset : Z) (replacement : list nat) : Outcome (list nat) :=
+Definition slice_bytes (bytes : list N) (offset count : N) : Outcome (list N) :=
+  slice_bytes_z bytes (Z.of_N offset) (Z.of_N count).
+Definition replace_bytes_z (bytes : list N) (offset : Z) (replacement : list N) : Outcome (list N) :=
   if machine_index offset then
     if host_sum_overflows offset (Z.of_nat (List.length replacement)) then
       failure (HostKind HostInvalidArgument) "Value_array.replace_slice"
@@ -104,10 +104,10 @@ Definition replace_bytes_z (bytes : list nat) (offset : Z) (replacement : list n
       (List.app replacement (skipn (Z.to_nat offset + List.length replacement) bytes)))
     else failure ExternalAbort "replace_bytes out of bounds"
   else failure (HostKind HostConversion) "replace_bytes machine integer overflow".
-Definition replace_bytes (bytes : list nat) (offset : nat) (replacement : list nat) : Outcome (list nat) :=
-  replace_bytes_z bytes (Z.of_nat offset) replacement.
+Definition replace_bytes (bytes : list N) (offset : N) (replacement : list N) : Outcome (list N) :=
+  replace_bytes_z bytes (Z.of_N offset) replacement.
 (* Coq strings, like the donor OCaml strings, contain bytes already encoded as UTF-8. *)
-Definition bytes_of_text (text : string) : list nat := map nat_of_ascii (string_bytes text).
+Definition bytes_of_text (text : string) : list N := map (fun c => N.of_nat (nat_of_ascii c)) (string_bytes text).
 Definition clamp (width : Z) (sign : bool) (x : Z) : Z :=
   let lo := if sign then -pow2 (width - 1) else 0 in
   let hi := if sign then pow2 (width - 1) - 1 else pow2 width - 1 in

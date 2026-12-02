@@ -4,7 +4,7 @@ open Lang
 let par s = "(" ^ s ^ ")"
 let apply f xs = if xs=[] then f else par (String.concat " " (f::List.map par xs))
 let rec render_type = function
-  | Unit -> "unit" | Bool -> "bool" | Nat -> "nat" | Int -> "Z" | Text -> "string"
+  | Unit -> "unit" | Bool -> "bool" | Nat -> "N" | Int -> "Z" | Text -> "string"
   | Type_parameter n -> n
   | Named(n,ts) -> apply n (List.map render_type ts)
   | Product [] -> "unit" | Product [t] -> render_type t

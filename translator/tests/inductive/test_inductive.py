@@ -106,7 +106,7 @@ class DirectRelationTests(unittest.TestCase):
         self.assertIn("g_fixture_rel_Identity_execute :", generated)
         self.assertIn("g_fixture_rel_Called_execute", generated)
         self.assertIn("g_fixture_rel_Called_after_call_1_at_1", generated)
-        self.assertIn("g_fixture_rel_Called_after_call_1_at_1 : nat -> Outcome (nat)", generated)
+        self.assertIn("g_fixture_rel_Called_after_call_1_at_1 : N -> Outcome (N)", generated)
         self.assertIn("g_fixture_rel_Called_scan", generated)
         self.assertIn("g_fixture_dec_error_execute", generated)
         self.assertIn("g_fixture_dec_sink_execute", generated)

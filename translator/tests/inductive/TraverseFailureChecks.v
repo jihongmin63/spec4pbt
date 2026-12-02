@@ -1,3 +1,4 @@
+From Coq Require Import NArith.
 From Coq Require Import String List Arith.
 From ALCoq Require Import Execution Values.
 From ALCoq.Builtins Require Import P4.
@@ -5,6 +6,8 @@ From P4Spec.Generated Require Import InductiveRelations.
 Import ListNotations.
 From P4Spec Require Import DirectAutomation.
 Open Scope string_scope.
+
+Open Scope N_scope.
 
 Definition state n : State := {| next_fresh := n |}.
 
@@ -63,11 +66,11 @@ Print Assumptions first_step_error_propagates.
 Print Assumptions successful_step_preserves_tail_error.
 Print Assumptions successful_step_preserves_tail_unmatch.
 
-Definition step_result n s : Outcome nat :=
+Definition step_result n s : Outcome N :=
   if andb
       (equal_value text_ops "FRESH__0"
         (String.append "FRESH__" (print_nat (next_fresh s))))
-      (equal_value nat_ops n 0%nat)
+      (equal_value nat_ops n 0%N)
   then Success n else Unmatch.
 
 
@@ -86,7 +89,7 @@ Proof.
   - intros [-> ->]. unfold step_result. cbn [next_fresh].
     destruct (equal_value text_ops "FRESH__0"
       (String.append "FRESH__" (print_nat counter))) eqn:Etext;
-      destruct (equal_value nat_ops n 0%nat) eqn:Enum;
+      destruct (equal_value nat_ops n 0%N) eqn:Enum;
       cbn [andb].
     all: unfold state; eauto 24 with direct nocore.
 

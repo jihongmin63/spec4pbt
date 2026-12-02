@@ -193,7 +193,7 @@ def differential(run,native,files):
                     expr=f'WasmVector.eval_v{family} {w} {fp} "{normalized}" '+('[] ' if family=='binop' else '')+coqargs
                     base=16
                 # Results are naturally typed; project nat to Z only for testing.
-                if family=='testop':expr=f'map_outcome Z.of_nat ({expr})'
+                if family=='testop':expr=f'map_outcome Z.of_N ({expr})'
                 add(request,expr,base)
             case_records.append({'family':family,'shape':shape,'opcode':op,'native':target,'coq':'WasmVector.eval_v'+family,'samples':3})
     for shape in ['I8x16','I16x8','I32x4','I64x2','F32x4','F64x2']:
@@ -210,13 +210,13 @@ def differential(run,native,files):
             case_records.append({'family':family,'shape':shape,'opcode':sign,'native':'V128.'+shape,'coq':'WasmVector.eval_v'+family+'op','samples':3})
     for sample in range(3):
         a,b=rng.getrandbits(128),rng.getrandbits(128);shuffle=[rng.randrange(32) for _ in range(16)]
-        add(f'vshuffle {a:032x} {b:032x} '+','.join(map(str,shuffle)),f'WasmVector.eval_vbinop 8 false "Shuffle" ['+';'.join(str(i)+'%nat' for i in shuffle)+f'] {a} {b}',16)
+        add(f'vshuffle {a:032x} {b:032x} '+','.join(map(str,shuffle)),f'WasmVector.eval_vbinop 8 false "Shuffle" ['+';'.join(str(i)+'%N' for i in shuffle)+f'] {a} {b}',16)
     case_records.append({'family':'binop','shape':'I8x16','opcode':'Shuffle','native':'V128.V8x16.shuffle','coq':'WasmVector.eval_vbinop','samples':3})
     for op in ['AnyTrue','Not','And','Or','Xor','AndNot','Bitselect']:
         for sample in range(3):
             a,b,c=[rng.getrandbits(128) for _ in range(3)]
             if sample==0:a,b,c=0,0,0
-            if op=='AnyTrue':expr=f'map_outcome Z.of_nat (WasmVector.eval_vvtestop {a})';base=10
+            if op=='AnyTrue':expr=f'map_outcome Z.of_N (WasmVector.eval_vvtestop {a})';base=10
             elif op=='Not':expr=f'WasmVector.eval_vvunop {a}';base=16
             elif op=='Bitselect':expr=f'WasmVector.eval_vvternop {a} {b} {c}';base=16
             else:expr=f'WasmVector.eval_vvbinop "{op}" {a} {b}';base=16

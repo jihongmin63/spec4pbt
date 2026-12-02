@@ -26,10 +26,10 @@ Definition numeric_result (tag : NumTag) (result : Outcome Z) : Outcome NumResul
   | Success bits => Success (NumValue {|num_tag := tag; num_bits := bits|})
   | Error e => match e with HostRaised h => match host_kind h with NumericTrap => Success NumTrap | _ => Error e end | _ => Error e end
   | Unmatch => Unmatch end.
-Definition eval_testop (tag : NumTag) (n : Num) : Outcome nat := checked_num n
+Definition eval_testop (tag : NumTag) (n : Num) : Outcome N := checked_num n
   (if floating tag then unsupported else
    if tag_equal tag (num_tag n) then Success (bool_nat (num_bits n =? 0)) else type_error).
-Definition eval_relop (tag : NumTag) (op : string) (a b : Num) : Outcome nat :=
+Definition eval_relop (tag : NumTag) (op : string) (a b : Num) : Outcome N :=
   checked_num a (checked_num b
     (if tag_equal tag (num_tag a) && tag_equal tag (num_tag b) then
       if floating tag then
@@ -81,20 +81,20 @@ Definition eval_cvtop (dst : NumTag) (op : string) (n : Num) : Outcome NumResult
        let expected := if WasmVector.member op ["TruncSF32";"TruncUF32";"TruncSatSF32";"TruncSatUF32"] then Float32 else Float64 in
        if negb (floating dst) && tag_equal src expected then WasmFloat.to_int (width src) (width dst) sign saturated x else type_error
      else unsupported in numeric_result dst result).
-Definition mem_valid (align offset : nat) := valid_word 32 (Z.of_nat align) && valid_word 64 (Z.of_nat offset).
-Definition check_mem {A} (align offset : nat) (result : Outcome A) :=
+Definition mem_valid (align offset : N) := valid_word 32 (Z.of_N align) && valid_word 64 (Z.of_N offset).
+Definition check_mem {A} (align offset : N) (result : Outcome A) :=
   if mem_valid align offset then result else failure (HostKind HostConversion) "memory operand metadata out of range".
 Definition pack_width (w : Z) := (w =? 8) || (w =? 16) || (w =? 32) || (w =? 64).
-Definition loadop_size (tag : NumTag) (packed : option Z) (align offset : nat) : Outcome nat :=
+Definition loadop_size (tag : NumTag) (packed : option Z) (align offset : N) : Outcome N :=
   check_mem align offset (let w := match packed with None => width tag | Some w => w end in
-    if pack_width w then Success (Z.to_nat (w/8)) else unsupported).
+    if pack_width w then Success (Z.to_N (w/8)) else unsupported).
 Definition storeop_size := loadop_size.
-Definition vloadop_size (packed : option Z) (align offset : nat) : Outcome nat :=
-  check_mem align offset (match packed with None => Success 16%nat | Some w => if pack_width w then Success (Z.to_nat (w/8)) else unsupported end).
-Definition vstoreop_size (align offset : nat) : Outcome nat := check_mem align offset (Success 16%nat).
-Definition vlaneop_size (w : Z) (align offset : nat) : Outcome nat :=
-  check_mem align offset (if pack_width w then Success (Z.to_nat (w/8)) else unsupported).
-Definition eval_load_num (tag : NumTag) (packed : option (Z*bool)) (align offset : nat) (bytes : list nat) : Outcome Num :=
+Definition vloadop_size (packed : option Z) (align offset : N) : Outcome N :=
+  check_mem align offset (match packed with None => Success 16%N | Some w => if pack_width w then Success (Z.to_N (w/8)) else unsupported end).
+Definition vstoreop_size (align offset : N) : Outcome N := check_mem align offset (Success 16%N).
+Definition vlaneop_size (w : Z) (align offset : N) : Outcome N :=
+  check_mem align offset (if pack_width w then Success (Z.to_N (w/8)) else unsupported).
+Definition eval_load_num (tag : NumTag) (packed : option (Z*bool)) (align offset : N) (bytes : list N) : Outcome Num :=
   check_mem align offset
     (if valid_bytes bytes then
       let raw := wrap 64 (decode_bytes bytes) in
@@ -106,14 +106,14 @@ Definition eval_load_num (tag : NumTag) (packed : option (Z*bool)) (align offset
      else failure (HostKind HostConversion) "invalid memory byte").
 (* Native store ignores the descriptor's TYPE after converting its metadata;
    packing is checked against the actual number's width and type. *)
-Definition eval_store_num (packed : option Z) (align offset : nat) (n : Num) : Outcome (list nat) :=
+Definition eval_store_num (packed : option Z) (align offset : N) (n : Num) : Outcome (list N) :=
   check_mem align offset (checked_num n
     (match packed with
      | None => Success (encode_bytes (Z.to_nat (width (num_tag n)/8)) (num_bits n))
      | Some w => if pack_width w && (w <=? width (num_tag n)) && negb (floating (num_tag n))
          then Success (encode_bytes (Z.to_nat (w/8)) (num_bits n)) else unsupported end)).
 Inductive VecExtension := ExtZero | ExtSplat | ExtLane (shape_width : Z) (sign : bool).
-Definition eval_load_vec (packed : option (Z*VecExtension)) (align offset : nat) (bytes : list nat) : Outcome Z :=
+Definition eval_load_vec (packed : option (Z*VecExtension)) (align offset : N) (bytes : list N) : Outcome Z :=
   check_mem align offset (if valid_bytes bytes then
     let raw := decode_bytes bytes in
     match packed with
@@ -128,9 +128,9 @@ Definition eval_load_vec (packed : option (Z*VecExtension)) (align offset : nat)
             (map Z.of_nat (seq 0 (Z.to_nat (64/sw)))))) else unsupported end
       else unsupported end
     else failure (HostKind HostConversion) "invalid memory byte").
-Definition eval_store_vec (align offset : nat) (v : Z) : Outcome (list nat) :=
+Definition eval_store_vec (align offset : N) (v : Z) : Outcome (list N) :=
   check_mem align offset (WasmVector.checked_vec [v] (Success (encode_bytes 16 v))).
-Definition eval_load_vec_lane (w : Z) (align offset : nat) (i : Z) (bytes : list nat) (v : Z) : Outcome Z :=
+Definition eval_load_vec_lane (w : Z) (align offset : N) (i : Z) (bytes : list N) (v : Z) : Outcome Z :=
   check_mem align offset (WasmVector.checked_vec [v]
     (if WasmVector.machine_index i then
       if pack_width w && valid_bytes bytes then
@@ -138,7 +138,7 @@ Definition eval_load_vec_lane (w : Z) (align offset : nat) (i : Z) (bytes : list
         Success (if (0 <=? i) && (i <? 128/w) then WasmVector.replace_lane w v i raw else v)
       else failure (HostKind HostConversion) "invalid lane memory input"
      else failure (HostKind HostConversion) "lane index machine integer overflow")).
-Definition eval_store_vec_lane (w : Z) (align offset : nat) (i v : Z) : Outcome (list nat) :=
+Definition eval_store_vec_lane (w : Z) (align offset : N) (i v : Z) : Outcome (list N) :=
   check_mem align offset (WasmVector.checked_vec [v]
     (if WasmVector.machine_index i then
       if pack_width w && (0 <=? i) && (i <? 128/w)

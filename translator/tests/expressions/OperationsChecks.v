@@ -1,9 +1,12 @@
+From Coq Require Import NArith.
 From Coq Require Import String List ZArith.
 From ALCoq Require Import Execution Values.
 From FixtureSpec Require Import Spec.
 From FixtureSpec.Generated Require Import InductiveRelations_0000.
 Import ListNotations.
 Open Scope string_scope.
+
+Open Scope N_scope.
 
 #[local] Hint Constructors
   R_apply g_fixture_dec_tick_execute g_fixture_dec_eager_after_call_1_at_1
@@ -57,36 +60,36 @@ Ltac solve_host_boundary H :=
     slice_sum_overflows host_sum_overflows];
   rewrite ?H; reflexivity.
 
-Example direct_text_slice_overflow n : Z.of_nat n = 4611686018427387903%Z ->
+Example direct_text_slice_overflow n : Z.of_N n = 4611686018427387903%Z ->
  g_fixture_dec_sliced_execute "abc" n 1 {| next_fresh := 0 |}
    (Error (HostRaised {| host_kind := HostInvalidArgument; host_location := "@FIXTURE_SOURCE@:19.28-19.38"; host_detail := "String.sub / Bytes.sub" |}))
    {| next_fresh := 0 |}.
 Proof. intro H. econstructor; try reflexivity; econstructor 4; econstructor; try reflexivity; solve_host_boundary H. Qed.
-Example direct_text_slice_count_overflow n : Z.of_nat n = 4611686018427387903%Z ->
+Example direct_text_slice_count_overflow n : Z.of_N n = 4611686018427387903%Z ->
  g_fixture_dec_sliced_execute "abc" 1 n {| next_fresh := 0 |}
    (Error (HostRaised {| host_kind := HostInvalidArgument; host_location := "@FIXTURE_SOURCE@:19.28-19.38"; host_detail := "String.sub / Bytes.sub" |}))
    {| next_fresh := 0 |}.
 Proof. intro H. econstructor; try reflexivity; econstructor 4; econstructor; try reflexivity; solve_host_boundary H. Qed.
-Example direct_text_update_overflow n : Z.of_nat n = 4611686018427387903%Z ->
+Example direct_text_update_overflow n : Z.of_N n = 4611686018427387903%Z ->
  g_fixture_dec_text_x5f_slice_x5f_replace_execute "abc" n 1 "x" {| next_fresh := 0 |}
    (Error (HostRaised {| host_kind := HostInvalidArgument; host_location := "@FIXTURE_SOURCE@:37.57-37.75"; host_detail := "String.sub / Bytes.sub" |}))
    {| next_fresh := 0 |}.
 Proof. intro H. econstructor; try reflexivity; econstructor 4; econstructor; try reflexivity; solve_host_boundary H. Qed.
-Example direct_text_update_checks_length_first n : Z.of_nat n = 4611686018427387903%Z ->
+Example direct_text_update_checks_length_first n : Z.of_N n = 4611686018427387903%Z ->
  g_fixture_dec_text_x5f_slice_x5f_replace_execute "abc" n 1 "" {| next_fresh := 0 |}
    (Error (InternalErr (InternalFailure "@FIXTURE_SOURCE@:37.57-37.75" "partial expression failed")))
    {| next_fresh := 0 |}.
 Proof. intro H. econstructor; try reflexivity; econstructor 4; econstructor; try reflexivity; solve_host_boundary H. Qed.
-Example direct_nested_text_update_reads_parent n : Z.of_nat n = 4611686018427387903%Z ->
+Example direct_nested_text_update_reads_parent n : Z.of_N n = 4611686018427387903%Z ->
  g_fixture_dec_nested_x5f_text_x5f_slice_x5f_replace_execute "abc" n 1 "" {| next_fresh := 0 |}
    (Error (HostRaised {| host_kind := HostInvalidArgument; host_location := "@FIXTURE_SOURCE@:40.64-40.82"; host_detail := "String.sub / Bytes.sub" |}))
    {| next_fresh := 0 |}.
 Proof. intro H. econstructor; try reflexivity; econstructor 4; econstructor; try reflexivity; solve_host_boundary H. Qed.
-Example direct_list_update_overflow n : Z.of_nat n = 4611686018427387903%Z ->
+Example direct_list_update_overflow n : Z.of_N n = 4611686018427387903%Z ->
  g_fixture_dec_slice_x5f_replace_execute [4;8] n 1 [7] {| next_fresh := 0 |}
    (Success [4;8]) {| next_fresh := 0 |}.
 Proof. intro H. econstructor; try reflexivity; econstructor 5; [econstructor; try reflexivity; solve_host_boundary H | constructor]. Qed.
-Example direct_list_update_checks_length n : Z.of_nat n = 4611686018427387903%Z ->
+Example direct_list_update_checks_length n : Z.of_N n = 4611686018427387903%Z ->
  g_fixture_dec_slice_x5f_replace_execute [4;8] n 1 [] {| next_fresh := 0 |}
    (Error (InternalErr (InternalFailure "@FIXTURE_SOURCE@:34.55-34.73" "partial expression failed")))
    {| next_fresh := 0 |}.
@@ -97,8 +100,8 @@ Print Assumptions direct_nested_text_update_reads_parent.
 (* These statements quantify over every overflowing pair admitted by the host
    conversions, not just max_int + 1 or a finite sample. *)
 Theorem every_text_slice_overflow s start count state :
- (Z.of_nat start <= host_int_max)%Z -> (Z.of_nat count <= host_int_max)%Z ->
- (host_int_max < Z.of_nat start + Z.of_nat count)%Z ->
+ (Z.of_N start <= host_int_max)%Z -> (Z.of_N count <= host_int_max)%Z ->
+ (host_int_max < Z.of_N start + Z.of_N count)%Z ->
  g_fixture_dec_sliced_execute s start count state
    (Error (HostRaised {| host_kind := HostInvalidArgument; host_location := "@FIXTURE_SOURCE@:19.28-19.38"; host_detail := "String.sub / Bytes.sub" |})) state.
 Proof.
@@ -108,9 +111,9 @@ Proof.
  - unfold slice_sum_overflows, host_sum_overflows. apply Z.ltb_lt. exact Ho.
 Qed.
 Theorem every_text_update_overflow s start count replacement state :
- (Z.of_nat start <= host_int_max)%Z -> (Z.of_nat count <= host_int_max)%Z ->
- (host_int_max < Z.of_nat start + Z.of_nat count)%Z ->
- String.length replacement = count ->
+ (Z.of_N start <= host_int_max)%Z -> (Z.of_N count <= host_int_max)%Z ->
+ (host_int_max < Z.of_N start + Z.of_N count)%Z ->
+ N.of_nat (String.length replacement) = count ->
  g_fixture_dec_text_x5f_slice_x5f_replace_execute s start count replacement state
    (Error (HostRaised {| host_kind := HostInvalidArgument; host_location := "@FIXTURE_SOURCE@:37.57-37.75"; host_detail := "String.sub / Bytes.sub" |})) state.
 Proof.
@@ -118,33 +121,33 @@ Proof.
  - apply Z.leb_le. exact Hs.
  - apply Z.leb_le. exact Hc.
  - unfold text_splice_host_error, slice_sum_overflows, host_sum_overflows.
-   apply Bool.andb_true_iff. split; [apply Z.ltb_lt; exact Ho | apply Nat.eqb_eq; exact Hl].
+   apply Bool.andb_true_iff. split; [apply Z.ltb_lt; exact Ho | apply N.eqb_eq; exact Hl].
 Qed.
 Theorem every_list_update_overflow xs start count replacement state :
- (Z.of_nat start <= host_int_max)%Z -> (Z.of_nat count <= host_int_max)%Z ->
- (host_int_max < Z.of_nat start + Z.of_nat count)%Z ->
- List.length replacement = count ->
+ (Z.of_N start <= host_int_max)%Z -> (Z.of_N count <= host_int_max)%Z ->
+ (host_int_max < Z.of_N start + Z.of_N count)%Z ->
+ N.of_nat (List.length replacement) = count ->
  g_fixture_dec_slice_x5f_replace_execute xs start count replacement state (Success xs) state.
 Proof.
  intros Hs Hc Ho Hl. econstructor; try reflexivity; econstructor 5; [econstructor; try reflexivity | constructor].
  - apply Z.leb_le. exact Hs.
  - apply Z.leb_le. exact Hc.
  - unfold splice_list, slice_sum_overflows, host_sum_overflows.
-   apply Z.ltb_lt in Ho. rewrite Ho, Hl, Nat.eqb_refl. reflexivity.
+   apply Z.ltb_lt in Ho. rewrite Ho, Hl, N.eqb_refl. reflexivity.
 Qed.
 Print Assumptions every_text_slice_overflow.
 Print Assumptions every_text_update_overflow.
 Print Assumptions every_list_update_overflow.
 Theorem text_slice_overflow_outcome_iff s start count state outcome final :
- (Z.of_nat start <= host_int_max)%Z -> (Z.of_nat count <= host_int_max)%Z ->
- (host_int_max < Z.of_nat start + Z.of_nat count)%Z ->
+ (Z.of_N start <= host_int_max)%Z -> (Z.of_N count <= host_int_max)%Z ->
+ (host_int_max < Z.of_N start + Z.of_N count)%Z ->
  (g_fixture_dec_sliced_execute s start count state outcome final <->
   outcome = Error (HostRaised {| host_kind := HostInvalidArgument; host_location := "@FIXTURE_SOURCE@:19.28-19.38"; host_detail := "String.sub / Bytes.sub" |}) /\
   final = state).
 Proof.
  intros Hs Hc Ho.
- assert (Bs : Z.leb (Z.of_nat start) 4611686018427387903 = true) by (apply Z.leb_le; exact Hs).
- assert (Bc : Z.leb (Z.of_nat count) 4611686018427387903 = true) by (apply Z.leb_le; exact Hc).
+ assert (Bs : Z.leb (Z.of_N start) 4611686018427387903 = true) by (apply Z.leb_le; exact Hs).
+ assert (Bc : Z.leb (Z.of_N count) 4611686018427387903 = true) by (apply Z.leb_le; exact Hc).
  assert (Bo : slice_sum_overflows start count = true) by
    (unfold slice_sum_overflows, host_sum_overflows; apply Z.ltb_lt; exact Ho).
  split.

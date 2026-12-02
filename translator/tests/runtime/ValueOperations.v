@@ -37,10 +37,10 @@ Example escaped_text : print_text (String (ascii_of_nat 10) "x") =
 Proof. reflexivity. Qed.
 Example native_positive_integer : unparse_value int_ops 7 = Some "7"%string.
 Proof. reflexivity. Qed.
-Example native_list_layout : unparse_value (list_ops nat_ops) [1%nat;2%nat] = Some "1 2"%string.
+Example native_list_layout : unparse_value (list_ops nat_ops) [1%N;2%N] = Some "1 2"%string.
 Proof. reflexivity. Qed.
 Example polymorphic_list_equal :
-  equal_value (list_ops nat_ops) [1%nat;2%nat] [1%nat;3%nat] = false.
+  equal_value (list_ops nat_ops) [1%N;2%N] [1%N;3%N] = false.
 Proof. reflexivity. Qed.
 
 Example splice_rejects_wrong_length : @splice_list nat [1%nat;2%nat] 0 1 [8%nat;9%nat] = None.
@@ -49,30 +49,30 @@ Example text_index_replacement_is_one_byte : splice_text "a" 0 1 "xy" = None.
 Proof. reflexivity. Qed.
 
 (* Native OCaml wraps max_int + 1 below zero; List.mapi changes no elements. *)
-Example native_list_update_sum_overflow (start : nat) :
-  Z.of_nat start = 4611686018427387903 ->
+Example native_list_update_sum_overflow (start : N) :
+  Z.of_N start = 4611686018427387903 ->
   @splice_list nat [] start 1 [7%nat] = Some [].
 Proof.
   intro H. unfold splice_list, slice_sum_overflows, host_sum_overflows.
   rewrite H. reflexivity.
 Qed.
 
-Example native_list_update_wrong_length (start : nat) :
-  Z.of_nat start = 4611686018427387903 ->
+Example native_list_update_wrong_length (start : N) :
+  Z.of_N start = 4611686018427387903 ->
   @splice_list nat [4%nat;8%nat] start 1 [] = None.
 Proof. intro H. unfold splice_list, slice_sum_overflows, host_sum_overflows.
   rewrite H. reflexivity. Qed.
-Example native_list_update_keeps_elements (start : nat) :
-  Z.of_nat start = 4611686018427387903 ->
+Example native_list_update_keeps_elements (start : N) :
+  Z.of_N start = 4611686018427387903 ->
   @splice_list nat [4%nat;8%nat] start 1 [7%nat] = Some [4%nat;8%nat].
 Proof. intro H. unfold splice_list, slice_sum_overflows, host_sum_overflows.
   rewrite H. reflexivity. Qed.
-Example native_text_update_host_exception (start : nat) :
-  Z.of_nat start = 4611686018427387903 -> text_splice_host_error start 1 "x" = true.
+Example native_text_update_host_exception (start : N) :
+  Z.of_N start = 4611686018427387903 -> text_splice_host_error start 1 "x" = true.
 Proof. intro H. unfold text_splice_host_error, slice_sum_overflows, host_sum_overflows.
   rewrite H. reflexivity. Qed.
-Example native_text_update_length_before_exception (start : nat) :
-  Z.of_nat start = 4611686018427387903 -> text_splice_host_error start 1 "" = false.
+Example native_text_update_length_before_exception (start : N) :
+  Z.of_N start = 4611686018427387903 -> text_splice_host_error start 1 "" = false.
 Proof. intro H. unfold text_splice_host_error, slice_sum_overflows, host_sum_overflows.
   rewrite H. reflexivity. Qed.
 

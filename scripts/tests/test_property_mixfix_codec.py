@@ -75,7 +75,7 @@ class MixfixCodecTests(unittest.TestCase):
         coq_type = declaration['coq_type']
         cases = declaration['constructors']
         constructors = ['| ' + case['coq_name'] + ' : ' + ' -> '.join(
-            [coq_type if typ == 'token' else typ for typ in case['fields']] + [coq_type])
+            [coq_type if typ == 'token' else {'nat': 'N', 'int': 'Z', 'text': 'string'}.get(typ, typ) for typ in case['fields']] + [coq_type])
             for case in cases]
         values = ['(' + ' '.join([case['coq_name']] + [
             cases[-1]['coq_name'] if typ == 'token' else '7' for typ in case['fields']]) + ')'
