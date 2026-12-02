@@ -258,8 +258,8 @@ let relation name parameters arguments output =
   {name; parameters; extra_quantifiers = []; arguments; output; constructors = []}
 
 let parameter_binders parameters =
-  List.map (fun name -> name, "Set") parameters @
-  List.map (fun name -> "ops_" ^ name, "ValueOps@{Set} " ^ name) parameters
+  List.map (fun name -> name, "Type") parameters @
+  List.map (fun name -> "ops_" ^ name, "ValueOps " ^ name) parameters
 
 let parameter_values parameters = parameters @ List.map (fun name -> "ops_" ^ name) parameters
 
@@ -319,7 +319,7 @@ let render ?(normalize_computations = false) ctx bodies =
       { (relation "R_apply" []
            ["FunctionRef apply_input apply_output"; "apply_input"; "State"]
            (Type_parameter "apply_output")) with
-        extra_quantifiers = ["apply_input", "Set"; "apply_output", "Set"] } in
+        extra_quantifiers = ["apply_input", "Type"; "apply_output", "Type"] } in
     let reference_names = List.filter_map (function
       | `Assoc fields -> (match List.assoc_opt "global_declaration" fields with
           | Some (`String name) -> Some name | _ -> None)
@@ -735,7 +735,11 @@ let render ?(normalize_computations = false) ctx bodies =
           "otherwise",`Bool((match selection.otherwise with Some f->f.branch_id=b.branch_id|None->false))])
           (selection.branches @ Option.to_list selection.otherwise))bodies)];
     let render_relation first item =
-      (if first then "Inductive " else "with ") ^ item.name ^ " : " ^
+      (* Outcome, FunctionRef and Call have fixed universe contexts. Keep their
+         execution predicates monomorphic too: hidden Action universe instances
+         otherwise multiply at every dependent predicate, despite unchanged
+         Type-valued inputs. Type parameters themselves remain quantified. *)
+      (if first then "Monomorphic Inductive " else "with ") ^ item.name ^ " : " ^
       (if item.parameters = [] && item.extra_quantifiers = [] then "" else
          "forall " ^ String.concat " " (List.map (fun (name, typ) ->
            "(" ^ name ^ " : " ^ typ ^ ")")

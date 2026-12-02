@@ -21,3 +21,10 @@ Theorem subtraction_preserves_integer_difference x y :
  subtract_nat (N.of_nat x) (N.of_nat y) = (Z.of_nat x - Z.of_nat y)%Z.
 Proof. unfold subtract_nat. rewrite !nat_N_Z. reflexivity. Qed.
 Print Assumptions subtraction_preserves_integer_difference.
+
+Universe high.
+Constraint Set < high.
+Definition lifted_nat_ops : ValueOps@{high} N := nat_ops.
+Example lifted_numeric_equality : equal_value lifted_nat_ops 7%N 7%N = true.
+Proof. reflexivity. Qed.
+Print Assumptions lifted_numeric_equality.

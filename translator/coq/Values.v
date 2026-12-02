@@ -10,7 +10,9 @@ Proof. exact N.add_1_r. Qed.
 
 (* Equality, source structural order and source printing are separate contracts.
    A polymorphic caller supplies all three rather than equating functions. *)
-Record ValueOps (A : Type) := {
+(* Concrete dictionaries (for example N at Set) can serve generic callers
+   at a higher universe without changing their operations. *)
+Cumulative Record ValueOps (A : Type) := {
   equal_value : A -> A -> bool;
   compare_value : A -> A -> comparison;
   print_value : nat -> A -> string;

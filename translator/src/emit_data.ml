@@ -49,8 +49,8 @@ let rec ops_expr = function
       "print_value := fun level x => match x with "^tuple_pattern xs^" => "^append[quote "(";apply "join_text" [quote ", ";"["^String.concat "; " printed^"]"];quote ")"]^" end; "^
       "unparse_value := fun x => match x with "^tuple_pattern xs^" => match "^merge_optional ", " unparsed^" with None => None | Some text => Some "^par(append[quote "(";"text";quote ")"])^" end end |}"
   | Function_ref _ -> "function_ref_ops"
-let params ps = String.concat " " (List.map (fun p -> par (p ^ " : Set")) ps)
-let capabilities ps = String.concat " " (List.map (fun p -> par ("ops_" ^ p ^ " : ValueOps@{Set} " ^ p)) ps)
+let params ps = String.concat " " (List.map (fun p -> par (p ^ " : Type")) ps)
+let capabilities ps = String.concat " " (List.map (fun p -> par ("ops_" ^ p ^ " : ValueOps " ^ p)) ps)
 let instantiated n ps = apply n ps
 let source ctx name = Context.String_map.find name ctx.Context.by_generated_name
 let record_ctor ctx name = Data.record_constructor ctx (source ctx name).source_name
@@ -306,8 +306,14 @@ let render ctx modules =
       | List t->List(inline t)|Option t->Option(inline t)|Product ts->Product(List.map inline ts)|Named(n,ts)->Named(n,List.map inline ts)|t->t in
     let concrete=List.filter(function Alias _->false|_->true)m.declarations in
     let aliases=List.filter(function Alias _->true|_->false)m.declarations in
+    (* Closed source datatypes inhabit the lowest Type universe. Leaving a
+       nullary constructor's sort unconstrained creates irrelevant polymorphic
+       universes that multiply through nested contexts. Generic groups keep
+       Type so their parameters can range above Set. *)
+    let closed = List.for_all(fun d->Data.declaration_parameters d=[])concrete in
+    let result_sort = if closed then "Type@{Set}" else "Type" in
     List.iteri(fun i d -> let n=Data.declaration_name d and ps=Data.declaration_parameters d in
-      line ((if i=0 then "Inductive " else "with ")^n^" "^params ps^" : Set :=");
+      line ((if i=0 then (if closed then "Inductive " else "Cumulative Inductive ") else "with ")^n^" "^params ps^" : "^result_sort^" :=");
       List.iter(fun c -> line("| "^c.constructor_name^" : " ^ String.concat " -> " (List.map (fun t->render_type(inline t))c.fields @ [instantiated n ps]))) (constructors d))concrete;
     if concrete<>[] then line ".";
     List.iter(fun d -> let ps=Data.declaration_parameters d in if ps<>[] then List.iter(fun c->line("Arguments "^c.constructor_name^" {"^String.concat " " ps^"}."))(constructors d))concrete;
@@ -367,9 +373,9 @@ let render ctx modules =
       emit_function_components (bodies@helper_bodies)) [`Eq;`Cmp;`Print;`Unparse];
     List.iter(fun d -> let n=Data.declaration_name d and ps=Data.declaration_parameters d in
       let args=(ps @ List.map(fun p->"ops_"^p)ps) in
-      line("Definition "^ops_name n^" "^params ps^" "^capabilities ps^" : ValueOps@{Set} "^par(instantiated n ps)^" := {| equal_value := "^apply(equal_name n)args^"; compare_value := "^apply(compare_name n)args^"; print_value := "^apply(print_name n)args^"; unparse_value := "^apply(unparse_name n)args^" |}."))concrete;
+      line("Definition "^ops_name n^" "^params ps^" "^capabilities ps^" : ValueOps "^par(instantiated n ps)^" := {| equal_value := "^apply(equal_name n)args^"; compare_value := "^apply(compare_name n)args^"; print_value := "^apply(print_name n)args^"; unparse_value := "^apply(unparse_name n)args^" |}."))concrete;
     List.iter(function Alias(n,ps,t)-> let t=inline t in
-      line("Definition "^ops_name n^" "^params ps^" "^capabilities ps^" : ValueOps@{Set} "^par(instantiated n ps)^" := "^ops_expr t^".");
+      line("Definition "^ops_name n^" "^params ps^" "^capabilities ps^" : ValueOps "^par(instantiated n ps)^" := "^ops_expr t^".");
       List.iter(fun(op,suffix)->line("Definition "^n^suffix^" "^params ps^" "^capabilities ps^" := "^apply op [apply (ops_name n) (ps @ List.map(fun p->"ops_"^p)ps)]^"."))["equal_value","_equal";"compare_value","_compare";"print_value","_print";"unparse_value","_unparse"]|_->())aliases;
     line "")modules;
   Buffer.contents b

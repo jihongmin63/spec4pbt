@@ -62,6 +62,6 @@ Proof. reflexivity. Qed.
 Example cast_mutual_failure : g_fixture_cast_15
   (g_fixture_case_mutualBroadA_x3a_0 g_fixture_case_mutualBroadB_x3a_2) = None.
 Proof. reflexivity. Qed.
-Example cast_parametric_identity (T : Set) (x : g_fixture_type_tagged T) :
+Example cast_parametric_identity (T : Type) (x : g_fixture_type_tagged T) :
   g_fixture_cast_16 T x = Some x.
 Proof. reflexivity. Qed.

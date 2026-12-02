@@ -12,5 +12,5 @@ Definition host_model s (e : ExternalEvent N) t :=
   e = ExternalHost {| host_kind := HostInvalidArgument; host_location := "stub"; host_detail := "host" |} /\ t = consume s.
 Definition callback_model (run : State -> Outcome N -> State -> Prop) s (e : ExternalEvent N) t :=
   exists o, run s o t /\ e = adapt_callback (callback_result (observe_api o)).
-Definition echo_model (A : Set) (_ : ValueOps A) (v : A) (s : State) (e : ExternalEvent A) (t : State) :=
+Definition echo_model (A : Type) (_ : ValueOps A) (v : A) (s : State) (e : ExternalEvent A) (t : State) :=
  e = ExternalReturned (PublicPass v) /\ t = s.

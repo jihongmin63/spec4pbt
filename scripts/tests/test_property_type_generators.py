@@ -84,11 +84,11 @@ let () =
     def test_mutual_adts_with_indirect_base_generate_at_zero_and_positive_sizes(self):
         fields = [{'name': 'left', 'type': 'left'}, {'name': 'right', 'type': 'right'}]
         source = PRELUDE + '''
-Inductive CoqTree : Set :=
+Inductive CoqTree : Type :=
 | CoqLeaf : N -> Z -> string -> bool -> CoqTree
 | CoqNode : CoqTree -> CoqTree -> CoqTree.
-Inductive CoqLeft : Set := CoqStop : CoqLeft | CoqLeftNext : CoqRight -> CoqLeft
-with CoqRight : Set := CoqRightNext : CoqLeft -> CoqTree -> CoqRight.
+Inductive CoqLeft : Type := CoqStop : CoqLeft | CoqLeftNext : CoqRight -> CoqLeft
+with CoqRight : Type := CoqRightNext : CoqLeft -> CoqTree -> CoqRight.
 ''' + render_type_generators(SCHEMA) + '''
 Record Input := mkInput { input_left : CoqLeft; input_right : CoqRight }.
 Definition sample_input_gen size :=
@@ -125,8 +125,8 @@ let () =
         }
         fields = [{'name': 'wrapped', 'type': 'wrapper'}]
         source = PRELUDE + '''
-Inductive Wrapper : Set := Wrap : Choice -> Wrapper
-with Choice : Set := Choice0 | Choice1 | Choice2 | Choice3.
+Inductive Wrapper : Type := Wrap : Choice -> Wrapper
+with Choice : Type := Choice0 | Choice1 | Choice2 | Choice3.
 ''' + render_type_generators(schema) + '''
 Record Input := mkInput { input_wrapped : Wrapper }.
 Definition sample_input_gen size :=

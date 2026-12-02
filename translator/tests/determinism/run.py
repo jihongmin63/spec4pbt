@@ -19,7 +19,7 @@ def automation(source, boundaries=False):
     current = None
     for path in sorted((source / 'Generated').glob('InductiveRelations_*.v')):
         for line in path.read_text().splitlines():
-            match = re.match(r'(?:Inductive|with) (\w+) :', line)
+            match = re.match(r'(?:(?:Monomorphic )?Inductive|with) (\w+) :', line)
             if match:
                 current = match[1]
                 relations[current] = []

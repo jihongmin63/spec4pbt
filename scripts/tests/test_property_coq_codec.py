@@ -100,11 +100,11 @@ class CoqCodecTests(unittest.TestCase):
         }
         probe = '''From Coq Require Import String Ascii Bool ZArith.
 Open Scope string_scope.
-Inductive CoqTree : Set :=
+Inductive CoqTree : Type :=
 | CoqLeaf : N -> Z -> string -> bool -> CoqTree
 | CoqNode : CoqTree -> CoqTree -> CoqTree.
-Inductive CoqLeft : Set := CoqStop : CoqLeft | CoqLeftNext : CoqRight -> CoqLeft
-with CoqRight : Set := CoqRightNext : CoqLeft -> CoqTree -> CoqRight.
+Inductive CoqLeft : Type := CoqStop : CoqLeft | CoqLeftNext : CoqRight -> CoqLeft
+with CoqRight : Type := CoqRightNext : CoqLeft -> CoqTree -> CoqRight.
 Record Input := mkInput {
   input_count : N; input_debt : Z; input_message : string;
   input_enabled : bool; input_value : CoqTree; input_chain : CoqLeft

@@ -6,6 +6,7 @@ From FixtureSpec Require Import DirectAutomation.
 Open Scope string_scope.
 
 Open Scope N_scope.
+Set Universe Polymorphism.
 
 Definition division_error : ExecutionError :=
   error_at "@WORKSPACE@/translator/tests/inductive/control.watsup:4.16-4.24"

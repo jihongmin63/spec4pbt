@@ -83,7 +83,7 @@ class MixfixCodecTests(unittest.TestCase):
         source = 'From QuickChick Require Import QuickChick.\n' + \
             'From Coq Require Import String Ascii ZArith List.\n' + \
             'Import ListNotations.\nOpen Scope string_scope.\n' + \
-            f'Inductive {coq_type} : Set :=\n' + '\n'.join(constructors) + '.\n' + \
+            f'Inductive {coq_type} : Type :=\n' + '\n'.join(constructors) + '.\n' + \
             f'Record Input := mkInput {{ input_t : {coq_type} }}.\n' + \
             render_input_codec(self.model.inputs, schema) + \
             'Definition values := [' + ';'.join('encode_input (mkInput ' + v + ')' for v in values) + '].\n' + \
