@@ -14,7 +14,22 @@ from scripts.property.program_proof import evidence
 
 ROOT = Path(__file__).resolve().parents[2]
 STATE = ROOT / "_opam-testing-theorems"
-EXISTING = STATE / "checks/program-replay-final.2spi39mx"
+LEGACY = STATE / "checks/program-replay-final.2spi39mx"
+EXISTING = CONSTANT = DETERMINISM = None
+
+
+def setUpModule():
+    global EXISTING, CONSTANT, DETERMINISM
+    from scripts.tests.program_proof_fixtures import prepare
+    index_path = os.environ.get('PROGRAM_PROOF_FIXTURES')
+    if index_path is None:
+        selected = os.environ.get('PROGRAM_PROOF_TRANSLATION')
+        index_path = prepare(Path(selected) if selected else None)
+    index = json.loads(Path(index_path).read_text())
+    EXISTING, CONSTANT, DETERMINISM = (Path(index[key]) for key in
+                                     ('translation', 'constant', 'determinism'))
+    evidence.load_translation(EXISTING)
+
 COQ_ENV = Path(os.environ.get("PROGRAM_PROOF_COQ_ENV", ROOT / "environment/env.sh"))
 
 
@@ -27,36 +42,74 @@ def coq_command(action, source, proof=None):
 
 
 class EvidenceTests(unittest.TestCase):
-    def test_separate_matching_legacy_bundle_is_imported(self):
+    def test_separate_matching_current_bundle_is_imported(self):
         translation = evidence.load_translation(EXISTING)
-        with tempfile.TemporaryDirectory(dir=STATE / "checks") as tmp:
-            legacy = Path(tmp)
-            for name in ("translation.json", "source-provenance.json",
-                         "proof-source-manifest.json", "result.json"):
-                shutil.copy2(EXISTING / name, legacy / name)
-            for name in ("spec", "support"):
-                (legacy / name).symlink_to(EXISTING / name, target_is_directory=True)
-            run = evidence.create_run(STATE / "checks", "separate_legacy")
-            case = evidence.import_replay(translation, legacy, "separate_legacy", run)
-            self.assertEqual(case.translation.root, EXISTING)
-            self.assertEqual(case.goal.final_fresh, 46)
+        run = evidence.create_run(STATE / 'checks', 'separate_replay')
+        case = evidence.import_case(translation, CONSTANT, 'separate_replay', run)
+        self.assertEqual(case.translation.root, EXISTING)
+        self.assertEqual((case.goal.initial_fresh, case.goal.final_fresh), (0, 0))
+        self.assertEqual(case.goal.entry_relation, 'g_p4_rel_Program_x5f_ok_execute')
+        self.assertEqual(case.goal.input_term, 'case_input')
+        self.assertEqual(case.goal.expected_term, 'case_expected')
+        self.assertTrue(all(event.complete for event in case.events))
+        self.assertEqual(case.case_data.read_bytes(), (CONSTANT / 'data/CaseData.v').read_bytes())
+        self.assertFalse((run / 'proof').exists())
 
-    def test_legacy_root_is_program_ok_0_to_46(self):
+    def test_old_translation_cannot_be_relabelled_current(self):
+        # The archived bundle remains intact and incompatible with this translator.
+        with self.assertRaisesRegex(ValueError, 'source hash mismatch'):
+            evidence.load_translation(LEGACY)
         translation = evidence.load_translation(EXISTING)
-        run = evidence.create_run(STATE / "checks", "basic_routing")
-        case = evidence.import_replay(translation, EXISTING, "basic_routing", run)
-        self.assertEqual(case.goal.entry_relation, "g_p4_rel_Program_x5f_ok_execute")
-        self.assertEqual((case.goal.initial_fresh, case.goal.final_fresh), (0, 46))
-        self.assertEqual(case.goal.input_term, "case_input")
-        self.assertEqual(case.goal.expected_term, "case_expected")
-        self.assertEqual(case.events[0].parent, 0)
-        self.assertEqual(case.events[0].target, "g_p4_rel_Program_x5f_ok")
-        self.assertEqual(case.events[0].outcome, "Success (tv_2258)")
-        self.assertEqual(case.events[0].after, 46)
-        self.assertEqual(case.completeness, "legacy-completeness-unrecorded")
-        self.assertEqual((run / "data/CaseData.v").read_bytes(),
-                         (EXISTING / "proof/CaseData.v").read_bytes())
-        self.assertFalse(any((run / "proof").glob("Proofs_*.v")))
+        run = evidence.create_run(STATE / 'checks', 'reject_legacy')
+        with self.assertRaisesRegex(ValueError, 'source hash mismatch'):
+            evidence.import_replay(translation, LEGACY, 'reject_legacy', run)
+
+    def test_changed_replay_data_is_rejected(self):
+        with tempfile.TemporaryDirectory(dir=STATE / 'checks') as tmp:
+            previous = Path(tmp) / 'previous'
+            previous.mkdir()
+            for name in ('case-bundle.json', 'provenance.json'):
+                shutil.copy2(CONSTANT / name, previous / name)
+            for name in ('data', 'inputs'):
+                shutil.copytree(CONSTANT / name, previous / name)
+            with (previous / 'data/CaseData.v').open('a') as stream:
+                stream.write('\n')
+            run = evidence.create_run(STATE / 'checks', 'reject_changed_replay')
+            with self.assertRaisesRegex(ValueError, 'source hash mismatch'):
+                evidence.import_case(evidence.load_translation(EXISTING), previous,
+                                     'reject_changed_replay', run)
+
+    def test_current_replay_rejects_invalid_case_id_before_copying(self):
+        run = evidence.create_run(STATE / 'checks', 'reject_case_id')
+        with self.assertRaisesRegex(ValueError, 'invalid case id'):
+            evidence.import_case(evidence.load_translation(EXISTING), CONSTANT,
+                                 'invalid/name', run)
+        self.assertFalse((run / 'data').exists())
+
+    def test_current_replay_manifest_cannot_omit_or_relabel_evidence(self):
+        translation = evidence.load_translation(EXISTING)
+        with tempfile.TemporaryDirectory(dir=STATE / 'checks') as tmp:
+            previous = Path(tmp) / 'previous'
+            previous.mkdir()
+            for name in ('provenance.json',):
+                shutil.copy2(CONSTANT / name, previous / name)
+            for name in ('data', 'inputs'):
+                shutil.copytree(CONSTANT / name, previous / name)
+            original = json.loads((CONSTANT / 'case-bundle.json').read_text())
+            for mutation in ('translation', 'missing-data', 'incomplete'):
+                with self.subTest(mutation=mutation):
+                    manifest = json.loads(json.dumps(original))
+                    if mutation == 'translation':
+                        manifest['translation_sha256'] = '0' * 64
+                    elif mutation == 'missing-data':
+                        del manifest['files']['data/CaseData.v']
+                    else:
+                        manifest['completeness'] = 'incomplete'
+                    (previous / 'case-bundle.json').write_text(json.dumps(manifest))
+                    run = evidence.create_run(STATE / 'checks', 'reject_manifest')
+                    with self.assertRaises(ValueError):
+                        evidence.import_case(translation, previous, 'reject_manifest', run)
+                    self.assertFalse((run / 'proof').exists())
 
     def test_changed_translation_rejected(self):
         with tempfile.TemporaryDirectory(dir=STATE / "checks") as tmp:
@@ -116,23 +169,25 @@ class EvidenceTests(unittest.TestCase):
             evidence.parse_events(rows)
 
     def test_existing_evidence_never_overwritten(self):
-        sentinel = EXISTING / "result.json"
+        sentinel = LEGACY / "result.json"
         before = sentinel.read_bytes()
         with self.assertRaises(ValueError):
-            evidence.create_run(EXISTING, "basic_routing")
+            evidence.create_run(LEGACY, "basic_routing")
         self.assertEqual(sentinel.read_bytes(), before)
 
 
 class ReconstructionTests(unittest.TestCase):
     def test_fixture_execute_goal_reconstructs_from_subtrace(self):
         from scripts.property.program_proof import reconstruct
-        fixture = STATE / "checks/program-proof-fixtures/constant"
+        fixture = CONSTANT / "data"
         rows = json.loads((fixture / "events.json").read_text())
-        selected = {52}
+        root_event = next(row for row in rows if row['target'] ==
+                          'g_p4_dec_empty_x5f_typingContext' and row['kind'] == 'func')
+        selected = {root_event['id']}
         for row in rows:
             if row["parent"] in selected:
                 selected.add(row["id"])
-        subtree = [{**row, "parent": 0 if row["id"] == 52 else row["parent"]}
+        subtree = [{**row, "parent": 0 if row["id"] == root_event["id"] else row["parent"]}
                    for row in rows if row["id"] in selected]
         run = evidence.create_run(STATE / "checks", "fixture_execute")
         data = run / "data"
@@ -141,7 +196,7 @@ class ReconstructionTests(unittest.TestCase):
             shutil.copy2(fixture / name, data / name)
         case = evidence.CaseBundle(
             "fixture_execute", evidence.Goal("g_p4_dec_empty_x5f_typingContext_execute",
-                "", "tv_37", 0, 0, "empty_context_execute"),
+                "", root_event["outcome"].removeprefix("Success "), 0, 0, "empty_context_execute"),
             evidence.load_translation(EXISTING), evidence.parse_events(subtree),
             data / "TraceData.v", data / "CaseData.v", run, "complete",
             run / "provenance.json")
@@ -160,7 +215,7 @@ class ReconstructionTests(unittest.TestCase):
     def test_collected_data_change_is_rejected_before_proof(self):
         from scripts.property.program_proof import reconstruct
         translation = evidence.load_translation(EXISTING)
-        fixture = STATE / "checks/program-proof-fixtures/constant"
+        fixture = CONSTANT / "data"
         run = evidence.create_run(STATE / "checks", "mutated_data")
         data = run / "data"
         data.mkdir()
@@ -177,7 +232,7 @@ class ReconstructionTests(unittest.TestCase):
             reconstruct.emit_case(case, run)
 
     def _compile_existing_fixture(self, fixture_name, proof_name):
-        fixture = STATE / "checks/program-proof-determinism-fixtures" / fixture_name
+        fixture = DETERMINISM / fixture_name
         source = fixture / "spec" / (proof_name + ".v")
         command = ["bash", str(COQ_ENV), "coqc", "-q",
                    "-Q", str(fixture / "support"), "ALCoq",
@@ -229,7 +284,7 @@ class ReconstructionTests(unittest.TestCase):
     def test_constant_case_reconstructs_from_events(self):
         from scripts.property.program_proof import reconstruct
         translation = evidence.load_translation(EXISTING)
-        fixture = STATE / "checks/program-proof-fixtures/constant"
+        fixture = CONSTANT / "data"
         run = evidence.create_run(STATE / "checks", "constant")
         data = run / "data"
         data.mkdir()
@@ -262,7 +317,7 @@ class ReconstructionTests(unittest.TestCase):
     def test_concrete_retry_sources_compile(self):
         from scripts.property.program_proof import reconstruct
         translation = evidence.load_translation(EXISTING)
-        fixture = STATE / "checks/program-proof-fixtures/constant"
+        fixture = CONSTANT / "data"
         run = evidence.create_run(STATE / "checks", "concrete_retry")
         data = run / "data"
         data.mkdir()
@@ -290,7 +345,7 @@ class ReconstructionTests(unittest.TestCase):
     def test_missing_later_branch_does_not_prove(self):
         from scripts.property.program_proof import reconstruct
         translation = evidence.load_translation(EXISTING)
-        fixture = STATE / "checks/program-proof-fixtures/constant"
+        fixture = CONSTANT / "data"
         rows = json.loads((fixture / "events.json").read_text())
         removed = {32}
         for row in rows:
@@ -324,15 +379,16 @@ class ReconstructionTests(unittest.TestCase):
 
 class VerificationTests(unittest.TestCase):
     def test_unbound_external_not_proven(self):
-        fixture = STATE / "checks/program-proof-determinism-fixtures/boundaries"
+        fixture = DETERMINISM / "boundaries"
         with tempfile.TemporaryDirectory(dir=STATE / "checks") as tmp:
             source = Path(tmp) / "UnboundExternal.v"
             source.write_text(
+                "From Coq Require Import NArith.\n"
                 "From ALCoq Require Import Execution Values.\n"
                 "From P4Spec.Generated Require Import References InductiveRelations_0000.\n"
                 "Lemma unbound_external_cannot_succeed "
-                "(r : FunctionRef nat nat) (s t : State) : "
-                "~ R_apply nat nat r 0 s (Success 7) t.\n"
+                "(r : FunctionRef N N) (s t : State) : "
+                "~ R_apply N N r 0%N s (Success 7%N) t.\n"
                 "Proof. intro H; inversion H. Qed.\n"
                 "Print Assumptions unbound_external_cannot_succeed.\n")
             command = ["bash", str(COQ_ENV), "coqc", "-q",
@@ -356,7 +412,7 @@ class VerificationTests(unittest.TestCase):
     def _case(self, final_fresh):
         from scripts.property.program_proof import reconstruct
         translation = evidence.load_translation(EXISTING)
-        fixture = STATE / "checks/program-proof-fixtures/constant"
+        fixture = CONSTANT / "data"
         run = evidence.create_run(STATE / "checks", "constant_verify")
         data = run / "data"
         data.mkdir()

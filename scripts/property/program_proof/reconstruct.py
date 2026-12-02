@@ -130,7 +130,7 @@ def _tactics(relations: dict[str, list[str]], branches: list[dict],
                          '| |- _ => replay_missing deps\nend].\n')
         tactics[target] = ''.join(fragments)
     loaded = '\n'.join(path.read_text() for path in generated_files)
-    loaded_names = set(re.findall(r'(?:Inductive|with) (\w+) :', loaded))
+    loaded_names = set(re.findall(r'^(?:(?:Monomorphic )?Inductive|with) (\w+) :', loaded, re.M))
     for target in family:
         if target + '_execute' in loaded_names:
             body.append(tactics[target])

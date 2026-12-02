@@ -6,7 +6,7 @@ let app f xs=if xs=[] then f else par(String.concat " " (f::List.map par xs))
 let tuple=function []->"tt"|[x]->x|xs->par(String.concat ", " xs)
 let run root ctx =
  let b=Buffer.create 1000000 and memo=Hashtbl.create 100000 and intern=Hashtbl.create 100000 and serial=ref 0 in
- Buffer.add_string b "From Coq Require Import String Ascii List ZArith.\nFrom ALCoq Require Import Execution Values.\nFrom P4Spec.Generated Require Import Types_0000 References.\nImport ListNotations. Open Scope string_scope.\n";
+ Buffer.add_string b "From Coq Require Import String Ascii List ZArith NArith.\nFrom ALCoq Require Import Execution Values.\nFrom P4Spec.Generated Require Import Types_0000 References.\nImport ListNotations. Open Scope string_scope.\n";
  let target_type t=Data.type_of_al ctx ~parameters:[] t in
  let typ t=Emit_data.render_type(target_type t) in
  let rec enc t (v:Il.value)=
@@ -16,7 +16,7 @@ let run root ctx =
   match Hashtbl.find_opt memo key with Some s->s|None->
   let body=match v.it,t.it with
   | Il.BoolV x,Il.BoolT->string_of_bool x | Il.TextV x,Il.TextT->Emit_data.quote x
-  | Il.NumV (`Nat n | `Int n),Il.NumT kind ->par(Bigint.to_string n^(if kind=`NatT then "%nat" else "%Z"))
+  | Il.NumV (`Nat n | `Int n),Il.NumT kind ->par(Bigint.to_string n^(if kind=`NatT then "%N" else "%Z"))
   | Il.TupleV xs,Il.TupleT ts->tuple(List.map2 enc ts xs)
   | Il.ListV xs,Il.IterT(t,Il.List)->"["^String.concat "; " (List.map(enc t)xs)^"]"
   | Il.OptV x,Il.IterT(t,Il.Opt)->(match x with None->"None"|Some x->app "Some" [enc t x])

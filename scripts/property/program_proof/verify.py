@@ -164,12 +164,12 @@ def verify_case(case: CaseBundle, sources: ProofSources,
         phase = 'specification'
         for index, path in enumerate(_generated_units(run)):
             result = execute(f'spec-{index:03d}-{path.stem}', 'coqc',
-                             ['-q', *flags, str(path)])
+                             ['-q', '-noglob', *flags, str(path)])
             if result.timed_out or result.returncode != 0:
                 return finish('incomplete', f'specification compile failed: {path.name}')
         phase = 'composition'
         result = execute('composition', 'coqc',
-                         ['-q', *flags, str(support / 'ProgramComposition.v')])
+                         ['-q', '-noglob', *flags, str(support / 'ProgramComposition.v')])
         if result.timed_out or result.returncode != 0:
             return finish('incomplete', 'composition proof failed')
         if 'Closed under the global context' not in Path(result.log).read_text():
@@ -185,7 +185,7 @@ def verify_case(case: CaseBundle, sources: ProofSources,
                          f'proof-{index:03d}-{path.stem}')
                 if attempt:
                     label = 'concrete-' + label
-                result = execute(label, 'coqc', ['-q', *flags, str(path)])
+                result = execute(label, 'coqc', ['-q', '-noglob', *flags, str(path)])
                 if result.timed_out:
                     return finish('incomplete', f'proof compile timed out: {path.name}')
                 if result.returncode != 0:
@@ -212,7 +212,7 @@ def verify_case(case: CaseBundle, sources: ProofSources,
             sources.theorem_name + '.\n'
             'Print Assumptions checked_goal.\n')
         hashes['GoalCheck.v'] = _sha256(exact)
-        result = execute('exact-goal', 'coqc', ['-q', *flags, str(exact)])
+        result = execute('exact-goal', 'coqc', ['-q', '-noglob', *flags, str(exact)])
         if result.timed_out or result.returncode != 0:
             return finish('incomplete', 'exact goal type check failed')
         if 'Closed under the global context' not in Path(result.log).read_text():

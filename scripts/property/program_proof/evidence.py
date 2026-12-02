@@ -151,7 +151,7 @@ def load_translation(root: Path) -> TranslationBundle:
     constructor_lines: dict[str, str] = {}
     for path in sorted((spec_dir / "Generated").glob("InductiveRelations_*.v")):
         for line in path.read_text().splitlines():
-            relation = re.match(r"(?:Inductive|with) (\w+) :", line)
+            relation = re.match(r"(?:(?:Monomorphic )?Inductive|with) (\w+) :", line)
             if relation:
                 relation_names.add(relation[1])
             constructor = re.match(r"\| (\w+) :", line)
@@ -286,3 +286,71 @@ def import_replay(translation: TranslationBundle, legacy: Path,
     }, indent=2) + "\n")
     return CaseBundle(case_id, goal, translation, events, data / "TraceData.v",
                       data / "CaseData.v", run, completeness, provenance)
+
+
+def record_case(case: CaseBundle) -> Path:
+    """Seal collected data for replay; this record makes no proof claim."""
+    files = [case.trace_data, case.case_data, case.run / 'data/events.json', case.provenance,
+             *sorted((case.run / 'inputs').rglob('*'))]
+    hashes = {str(p.relative_to(case.run)): _sha256(p) for p in files if p.is_file()}
+    path = case.run / 'case-bundle.json'
+    if path.exists():
+        raise ValueError('case bundle already exists')
+    path.write_text(json.dumps({'schema_version': 1, 'translation': str(case.translation.root),
+        'translation_sha256': case.translation.translation_sha256,
+        'source_provenance_sha256': case.translation.source_provenance_sha256,
+        'goal': case.goal.__dict__, 'completeness': case.completeness,
+        'files': hashes}, indent=2) + '\n')
+    return path
+
+
+def import_case(translation: TranslationBundle, previous: Path,
+                case_id: str, run: Path) -> CaseBundle:
+    """Replay a newly collected bundle without importing any previous proof."""
+    if not CASE_ID.fullmatch(case_id):
+        raise ValueError(f"invalid case id: {case_id}")
+    previous, run = previous.resolve(), run.resolve()
+    if _inside(run, previous) or _inside(previous, run):
+        raise ValueError('replay evidence and output run must be distinct')
+    manifest = _json(previous / 'case-bundle.json')
+    if manifest['schema_version'] != 1:
+        raise ValueError('unsupported case bundle schema')
+    old_translation = load_translation(Path(manifest['translation']))
+    if not same_translation(translation, old_translation) or \
+            manifest['translation_sha256'] != translation.translation_sha256 or \
+            manifest['source_provenance_sha256'] != translation.source_provenance_sha256:
+        raise ValueError('replay evidence differs from fixed translation')
+    required = {'data/TraceData.v', 'data/CaseData.v', 'data/events.json', 'provenance.json'}
+    if not required.issubset(manifest['files']):
+        raise ValueError('replay manifest omits required data')
+    for name, digest in manifest['files'].items():
+        path = (previous / name).resolve()
+        if not _inside(path, previous):
+            raise ValueError('replay data path escapes bundle')
+        _checked(path, digest)
+    events = parse_events(_json(previous / 'data/events.json'))
+    goal = Goal(**manifest['goal'])
+    if goal.entry_relation != 'g_p4_rel_Program_x5f_ok_execute' or \
+            goal.input_term != 'case_input' or goal.expected_term != 'case_expected' or \
+            events[0].kind != 'rel' or events[0].source != 'Program_ok' or \
+            events[0].target != 'g_p4_rel_Program_x5f_ok' or \
+            not events[0].outcome.startswith('Success ') or \
+            (events[0].before, events[0].after) != (goal.initial_fresh, goal.final_fresh):
+        raise ValueError('replay root differs from Program_ok goal')
+    if manifest['completeness'] != 'complete' or not all(e.complete is True for e in events):
+        raise ValueError('replay has incomplete events')
+    data = run / 'data'
+    data.mkdir()
+    for name in ('TraceData.v', 'CaseData.v', 'events.json'):
+        shutil.copy2(previous / 'data' / name, data / name)
+        _checked(data / name, manifest['files']['data/' + name])
+    goal = Goal(goal.entry_relation, goal.input_term, goal.expected_term,
+                goal.initial_fresh, goal.final_fresh, case_id + '_Program_ok')
+    provenance = run / 'provenance.json'
+    provenance.write_text(json.dumps({'translation': str(translation.root),
+        'replay': str(previous), 'case_bundle_sha256': _sha256(previous / 'case-bundle.json'),
+        'goal': goal.__dict__}, indent=2) + '\n')
+    case = CaseBundle(case_id, goal, translation, events, data / 'TraceData.v',
+                      data / 'CaseData.v', run, 'complete', provenance)
+    record_case(case)
+    return case

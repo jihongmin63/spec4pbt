@@ -14,7 +14,7 @@ import subprocess
 import tarfile
 
 from .evidence import (CASE_ID, CaseBundle, Goal, ROOT, TranslationBundle,
-                       parse_events)
+                       parse_events, record_case)
 from .verify import run_command
 
 
@@ -276,6 +276,9 @@ def collect_case(translation: TranslationBundle, input: Path,
         'original_context_sha256': ORIGINAL_CTX_SHA256,
         'goal': goal.__dict__,
     }, indent=2) + '\n')
-    return CaseBundle(case_id, goal, translation, events,
+    case = CaseBundle(case_id, goal, translation, events,
                       data / 'TraceData.v', data / 'CaseData.v', run,
                       'complete', provenance)
+
+    record_case(case)
+    return case

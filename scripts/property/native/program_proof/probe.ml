@@ -17,7 +17,7 @@ let rec encode ctx typ (v:V.t) =
   match v.it,typ.it with
   | Il.BoolV b,Il.BoolT->string_of_bool b
   | Il.TextV s,Il.TextT->quote s
-  | Il.NumV (`Nat n),Il.NumT `NatT->par(Bigint.to_string n^"%nat")
+  | Il.NumV (`Nat n),Il.NumT `NatT->par(Bigint.to_string n^"%N")
   | Il.NumV (`Int n),Il.NumT `IntT->par(Bigint.to_string n^"%Z")
   | Il.TupleV xs,Il.TupleT ts->tuple(List.map2(encode ctx)ts xs)
   | Il.ListV xs,Il.IterT(t,Il.List)->"["^String.concat "; " (List.map(encode ctx t)xs)^"]"
@@ -63,7 +63,7 @@ let () =
    | R.Fail(R.Unmatch _)->"Unmatch",None | R.Fail(R.Abort _)->"Abort",None in
   let input_text=encode ctx (typ "p4program") input in
   let output_text=match output with None->""|Some v->encode ctx (typ "p4programIR")v in
-  let data="From Coq Require Import String Ascii List ZArith.\nFrom ALCoq Require Import Execution.\nFrom P4Spec.Generated Require Import Types_0000.\nImport ListNotations. Open Scope string_scope.\nDefinition case_input : g_p4_type_p4program := "^input_text^".\n"^
+  let data="From Coq Require Import String Ascii List ZArith NArith.\nFrom ALCoq Require Import Execution.\nFrom P4Spec.Generated Require Import Types_0000.\nImport ListNotations. Open Scope string_scope.\nDefinition case_input : g_p4_type_p4program := "^input_text^".\n"^
     (if output_text="" then "" else "Definition case_expected : g_p4_type_p4programIR := "^output_text^".\n")^
     "Definition case_final : State := {| next_fresh := "^string_of_int final^" |}.\n" in
   write(Filename.concat root ("coq/CaseData-"^mode^".v"))data;
