@@ -174,13 +174,19 @@ def load_translation(root: Path) -> TranslationBundle:
                              translation["extern_model_sha256"])
 
 
-def same_translation(left: TranslationBundle, right: TranslationBundle) -> bool:
-    """Compare immutable translation content independently of its directory."""
-    fields = ("metadata_sha256", "inputs", "output_sha256", "runtime_sha256",
+def translation_identity(bundle: TranslationBundle) -> dict:
+    """JSON-stable immutable content identity, independent of the bundle directory."""
+    fields = ("metadata_sha256", "output_sha256", "runtime_sha256",
               "environment_sha256", "backend", "extern_bindings",
               "translation_sha256", "source_provenance_sha256",
               "proof_manifest_sha256", "extern_model_sha256")
-    return all(getattr(left, name) == getattr(right, name) for name in fields)
+    return {**{name: getattr(bundle, name) for name in fields},
+            "inputs": [[str(path), digest] for path, digest in bundle.inputs]}
+
+
+def same_translation(left: TranslationBundle, right: TranslationBundle) -> bool:
+    """Compare immutable translation content independently of its directory."""
+    return translation_identity(left) == translation_identity(right)
 
 
 def create_run(parent: Path, case_id: str) -> Path:

@@ -159,10 +159,18 @@ evidence and collect new executions.
 
 Each invocation creates a new ignored `_opam-testing-theorems/checks/program-proof.*`
 directory with source snapshots, logs and provenance. `prepared` describes only a
-checked translation. Both proof routes compile the specification and proofs from
-source, check the exact goal and closed assumptions, and run `coqchk` before
-reporting `proven`. `incomplete` means collection, proof or kernel verification
-did not finish; `rejected` means input or source evidence failed validation. Only
+checked translation. Both proof routes compile the fixed specification and
+`ProgramComposition.v` once into `_opam-testing-theorems/program-proof-spec/<key>/`
+and reuse that read-only bundle. The key binds translation provenance, composition
+source, Coq version and compilation flags. Concurrent first users share a file
+lock; incomplete builds remain unpublished. Each case rehashes every shared
+source, `.vo` and log, records the bundle path and manifest hash in `result.json`,
+then compiles its proofs, checks the exact goal and closed assumptions, and runs
+full `coqchk Replay.GoalCheck` before reporting `proven`. Keep shared bundles out
+of evidence archiving and cleanup; retain them with the cases that reference them.
+A changed or damaged published bundle is rejected without automatic repair.
+`incomplete` means collection, proof or kernel verification did not finish;
+`rejected` means input or source evidence failed validation. Only
 `proven` exits 0 for the proof commands.
 
 `python3 -B -m unittest scripts.tests.test_program_proof` creates current fixtures

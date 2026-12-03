@@ -461,6 +461,152 @@ class VerificationTests(unittest.TestCase):
                     self.assertEqual(child.read_text().split()[2], "Z")
 
 
+class SharedSpecificationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from scripts.property.program_proof import shared_spec
+        cls.parent = evidence.create_run(STATE / 'checks', 'shared_regressions')
+        cls.cache = cls.parent / 'cache'
+        cls.bundle = evidence.load_translation(EXISTING)
+        # Independent interpreters compete for the first publication. Both use real Coq.
+        code = ("import json,sys; from pathlib import Path; from dataclasses import asdict; "
+                "from scripts.property.program_proof import evidence,shared_spec; "
+                "r=shared_spec.ensure(evidence.load_translation(Path(sys.argv[1])),600,"
+                "cache_root=Path(sys.argv[2])); "
+                "print(json.dumps(asdict(r),default=str))")
+        children = [subprocess.Popen(['python3', '-B', '-c', code, str(EXISTING),
+                    str(cls.cache)], cwd=ROOT, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, text=True) for _ in range(2)]
+        cls.first_results = []
+        for child in children:
+            stdout, stderr = child.communicate(timeout=1800)
+            if child.returncode:
+                raise AssertionError(stderr)
+            cls.first_results.append(json.loads(stdout))
+        cls.shared = Path(cls.first_results[0]['path'])
+
+    def test_concurrent_first_use_compiles_once(self):
+        self.assertEqual(sum(r['created'] for r in self.first_results), 1)
+        self.assertEqual(len({r['path'] for r in self.first_results}), 1)
+        self.assertEqual(len({r['manifest_sha256'] for r in self.first_results}), 1)
+        manifest = json.loads((self.shared / 'manifest.json').read_text())
+        self.assertTrue(manifest['composition_assumptions_closed'])
+        self.assertIn('Closed under the global context',
+                      (self.shared / 'logs/composition.log').read_text())
+        # Each source is compiled exactly once; no second published build exists.
+        compiled = [c['argv'][-1] for c in manifest['commands']]
+        self.assertEqual(len(compiled), len(set(compiled)))
+        self.assertEqual(len(compiled), len(manifest['vo_sha256']))
+        self.assertEqual([p for p in self.cache.iterdir() if p.is_dir()], [self.shared])
+
+    def test_reuse_preserves_objects_and_readonly_manifest(self):
+        from scripts.property.program_proof import shared_spec
+        paths = [self.shared / 'manifest.json', *self.shared.rglob('*.vo')]
+        before = {str(p): (p.stat().st_ino, p.stat().st_mtime_ns) for p in paths}
+        result = shared_spec.ensure(self.bundle, 600, cache_root=self.cache)
+        self.assertFalse(result.created)
+        self.assertEqual(before, {str(p): (p.stat().st_ino, p.stat().st_mtime_ns)
+                                  for p in paths})
+        self.assertTrue(all(p.stat().st_mode & 0o222 == 0 for p in paths))
+        self.assertTrue(all(p.stat().st_mode & 0o222 == 0
+                            for p in [self.shared, *self.shared.rglob('*')]))
+
+    def _copy_cache(self, name):
+        cache = self.parent / name
+        copied = cache / self.shared.name
+        shutil.copytree(self.shared, copied)
+        return cache, copied
+
+    def test_modified_shared_object_rejected_before_proof(self):
+        from unittest.mock import patch
+        from scripts.property.program_proof import verify, shared_spec
+        cache, copied = self._copy_cache('tampered')
+        path = copied / 'support/Execution.vo'
+        path.chmod(0o644)
+        with path.open('ab') as stream:
+            stream.write(b'corruption')
+        case, sources = VerificationTests()._case(0)
+        with patch.object(shared_spec, 'CACHE_ROOT', cache):
+            result = verify.verify_case(case, sources, case.run, timeout=600)
+        self.assertEqual(result.status, 'rejected', result.reason)
+        self.assertIn('shared object hash mismatch', result.reason)
+        self.assertFalse(result.coqchk_passed)
+        self.assertFalse((case.run / 'logs/proof-final.log').exists())
+
+    def test_other_translation_cannot_use_published_objects(self):
+        from scripts.property.program_proof import shared_spec
+        other = self.parent / 'other-translation'
+        other.mkdir()
+        for name in ('translation.json', 'source-provenance.json', 'proof-source-manifest.json'):
+            shutil.copy2(EXISTING / name, other / name)
+        for name in ('spec', 'support'):
+            (other / name).symlink_to(EXISTING / name, target_is_directory=True)
+        # A valid distinct provenance identifier, with the same generated source bytes.
+        with (other / 'translation.json').open('a') as stream:
+            stream.write('\n')
+        changed = evidence.load_translation(other)
+        with self.assertRaisesRegex(ValueError, 'shared specification identity mismatch'):
+            shared_spec.validate(self.shared, changed, timeout=600)
+
+    def test_shared_types_match_fresh_case_compilation(self):
+        from scripts.property.program_proof.coq import _copy_sources, flags, run_command
+        case, _ = VerificationTests()._case(0)
+        _copy_sources(self.bundle.spec_dir, case.run / 'spec')
+        shutil.copytree(self.shared / 'support', case.run / 'support')
+        shutil.copytree(self.shared / 'proof-support', case.run / 'proof-support')
+        source = case.run / 'spec/Generated/Types_0000.v'
+        result = run_command(['bash', str(COQ_ENV), 'coqc', '-q', '-noglob',
+                              *flags(case.run), str(source)], case.run,
+                             case.run / 'logs/fresh-types.log', 600)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(evidence._sha256(source.with_suffix('.vo')),
+                         evidence._sha256(self.shared / 'spec/Generated/Types_0000.vo'))
+
+    def test_malformed_manifest_is_rejected(self):
+        from scripts.property.program_proof import shared_spec
+        _, copied = self._copy_cache('malformed')
+        path = copied / 'manifest.json'
+        path.chmod(0o644)
+        for invalid in ([], {'identity': {}}, {'commands': []}):
+            path.write_text(json.dumps(invalid))
+            with self.subTest(manifest=invalid), self.assertRaises(ValueError):
+                shared_spec.validate(copied, self.bundle, timeout=600)
+
+    def test_missing_object_or_composition_closure_is_rejected(self):
+        from scripts.property.program_proof import shared_spec
+        _, copied = self._copy_cache('missing')
+        (copied / 'support').chmod(0o755)
+        (copied / 'support/Execution.vo').unlink()
+        with self.assertRaisesRegex(ValueError, 'shared object'):
+            shared_spec.validate(copied, self.bundle, timeout=600)
+        _, copied = self._copy_cache('closure')
+        log = copied / 'logs/composition.log'
+        log.chmod(0o644)
+        log.write_text('Axioms: invalid\n')
+        with self.assertRaisesRegex(ValueError, 'shared log hash mismatch'):
+            shared_spec.validate(copied, self.bundle, timeout=600)
+
+    def test_constant_shared_verification_checks_full_kernel_dag(self):
+        from unittest.mock import patch
+        from scripts.property.program_proof import verify, shared_spec
+        case, sources = VerificationTests()._case(0)
+        with patch.object(shared_spec, 'CACHE_ROOT', self.cache):
+            result = verify.verify_case(case, sources, case.run, timeout=600)
+        self.assertEqual(result.status, 'proven', result.reason)
+        self.assertTrue(result.assumptions_closed)
+        self.assertTrue(result.coqchk_passed)
+        self.assertEqual(result.specification_method, 'shared')
+        self.assertEqual(result.shared_spec['path'], str(self.shared))
+        self.assertEqual(result.shared_spec['manifest_sha256'],
+                         evidence._sha256(self.shared / 'manifest.json'))
+        self.assertFalse(result.shared_spec['created'])
+        self.assertIn('Replay.GoalCheck', result.commands[-1].argv)
+        self.assertNotIn('-norec', result.commands[-1].argv)
+        self.assertFalse((case.run / 'spec').exists())
+        saved = json.loads((case.run / 'result.json').read_text())
+        self.assertEqual(saved['shared_spec'], result.shared_spec)
+
+
 class NativeTests(unittest.TestCase):
     def test_baseline_recording_agree(self):
         from scripts.property.program_proof import native
