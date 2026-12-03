@@ -1,65 +1,154 @@
-# Predicate reformulation
+# spec4pbt
 
-Test external implementations against a formal specification. An agent rewrites
-its input predicate, proves each rewrite equivalent in Coq, and asks QuickChick
-to derive a generator from the selected candidate.
+Property-based testing from formal specifications, with Coq-checked predicate
+reformulations and QuickChick-derived input generators.
+
+The central question is how to turn a specification's input constraints into a
+useful generator without changing which inputs satisfy them. A developer or
+agent proposes a new predicate, proves it equivalent to the previous one, and
+asks QuickChick to derive a generator. Saved inputs can then be replayed against
+an external implementation or evaluated against the specification.
 
 ```text
-specification + Property.spectec
-  → prepare → fixed Original.v
-  → candidates + equivalence proofs
-  → check → derive and sample
-  → replay against an implementation / debug against the specification
+SpecTec specification + property declaration
+  → Coq execution relations + fixed input predicate
+  → candidate predicates + equivalence proofs
+  → generator derivation + saved inputs
+  → implementation replay / specification debug
 ```
 
-## Files
+## Branches
 
-| Location | Purpose |
+`main` is the shared Coq/QuickChick workflow and the default starting point.
+Experiments and generator development live on separate branches.
+
+| Branch | Purpose |
 | --- | --- |
-| `specification/<spec>/` | Shared source specification and regenerated Coq translation (ignored); `Specification.toml` selects ordered sources and a profile. |
-| `properties/<name>/` | `Property.spectec`, fixed `Original.v`, and `candidates/vNNN/{Candidate,Equivalence}.v`. |
-| `adapters/<implementation>/` | Reusable `Adapter.toml` and implementation bindings. |
-| `scripts/` | Commands and property processing code; native bridge code lives in `scripts/property/native/`. |
-| `translator/` | AL-to-Coq backend, Coq support, profiles, and translator tests. |
-| `environment/` | Installation, pinned dependencies, and compatibility checks. |
-| `<property>/.runs/` | Fixed context, property-specific Coq publication, samples, and execution evidence (ignored). |
-| `_opam-testing-theorems/` | Local installations, builds, archives, and tool logs (ignored). |
+| [main](https://github.com/jihongmin63/spec4pbt/tree/main) | SpecTec AL-to-Coq translation, predicate reformulation, equivalence checking, generation, and replay/debug. |
+| [experiment/translation-validation-with-program-ok](https://github.com/jihongmin63/spec4pbt/tree/experiment/translation-validation-with-program-ok) | Reconstruct and kernel-check proofs of concrete P4 `Program_ok` executions from execution traces. |
+| [feat/patched-quickchick](https://github.com/jihongmin63/spec4pbt/tree/feat/patched-quickchick) | Work in progress on QuickChick patches and generator derivation for general inductive relations. |
+| [experiment/cedar](https://github.com/jihongmin63/spec4pbt/tree/experiment/cedar) | Cedar predicate reformulation experiments, independent input validation, and generation measurements. |
+| [legacy/p4-spectec-based](https://github.com/jihongmin63/spec4pbt/tree/legacy/p4-spectec-based) | Earlier Lean-based P4/SpecTec translation and testing foundation. |
+| [legacy/pbt-experiments](https://github.com/jihongmin63/spec4pbt/tree/legacy/pbt-experiments) | Earlier Lean-based P4/Wasm properties, generators, and implementation adapters. |
+| [legacy/wasm-spec-experiments](https://github.com/jihongmin63/spec4pbt/tree/legacy/wasm-spec-experiments) | Earlier Lean-based Wasm specification and generator experiments. |
 
-AL-to-Coq emits direct `Generated/InductiveRelations_*.v` relations. Public
-predicates in `Relations_0000.v` use `*_execute` with input, `State`,
-`Outcome`, and final `State`; `Spec.v` exports these modules. Common Coq
-`Action` remains the result type of builtin functions.
+The Program_ok and patched-QuickChick branches build on `main`. Cedar has its
+own experimental history. The `legacy/` branches preserve the earlier approach;
+the Coq workflow is independent and should not be merged wholesale into them.
+Branch-specific tools and QuickChick patches are not automatically available on
+`main`. The instructions below describe `main`.
 
-Within `scripts/property/`, `cli.py` selects commands, `prepare.py` prepares a
-property, `generation.py` derives and samples, and `commands.py` coordinates
-replay/debug. `context.py` validates fixed identities. `legacy.py` preserves the
-older explicit Pre/Goal workflow. `translator/` owns translation semantics.
+## Setup
 
-## Environment
+The environment is pinned in [environment/env.sh](environment/env.sh) and
+[environment/opam-switch.export](environment/opam-switch.export).
 
-Use Coq **8.20.0**, OCaml **4.14.2**, and the official *Testing Theorems*
-QuickChick fork, not stock QuickChick. The SpecTec frontend uses a separate
-OCaml **5.1.1** switch. Versions and source hashes live in
-`environment/env.sh` and `environment/opam-switch.export`.
+| Component | Version or source |
+| --- | --- |
+| Coq | 8.20.0 |
+| OCaml for Coq and QuickChick | 4.14.2 |
+| QuickChick | Official *Testing Theorems* artifact fork, pinned by source archive SHA-256 |
+| OCaml for the SpecTec frontend | 5.1.1, in a separate switch |
 
-Linux, Python 3.11+, opam, Git, make, C build tools, GMP, pkg-config, Perl,
-and network access are needed for setup. Restore the pinned frontend snapshot
-as described in [translator/profiles/README.md](translator/profiles/README.md)
-before `setup-frontend`.
+Use Linux with Python 3.11+, opam, Git, make, C build tools, GMP, pkg-config,
+Perl, and network access. Install the pinned fork rather than stock QuickChick
+2.2.0; the derivation workflows depend on the artifact version.
 
 ```sh
+git clone --branch main https://github.com/jihongmin63/spec4pbt.git
+cd spec4pbt
 bash environment/env.sh setup
-bash environment/env.sh setup-frontend
-bash environment/env.sh coqc MyExperiment.v
-bash environment/env.sh coqtop
 ```
 
-Both switches and OPAMROOT stay inside this checkout. Preserve previous
-installations and evidence, including `_opam-popl18/` if present.
+Before setting up the frontend, restore its pinned P4-SpecTec source snapshot
+following [the profile instructions](translator/profiles/README.md). The snapshot
+must be extracted from commit `2730cfd9e74048bb5439da0f8afcef124079a064` into
+`_opam-testing-theorems/sources/p4-spectec/`. Both P4 and Wasm use this frontend;
+the Wasm specification sources are already tracked in the repository.
 
-## Write, generate, test
+```sh
+bash environment/env.sh setup-frontend
+bash environment/env.sh check
+```
 
-A property declares explicit generated inputs, a goal, and ordered conditions:
+The wrapper keeps OPAMROOT, both switches, build files, and logs under this
+checkout's `_opam-testing-theorems/`. It initializes its own opam root; no global
+switch selection is needed. `JOBS=2` is the default build parallelism. Use the
+same wrapper for interactive Coq and individual files:
+
+```sh
+bash environment/env.sh coqtop
+bash environment/env.sh coqc MyExperiment.v
+```
+
+## Try the workflow
+
+Run these commands from the repository root after setup. Start a new property
+context from the shared demo's declaration. This preserves existing examples and
+avoids mixing historical `nat`-based Coq files with the current `N` translation.
+Keep the shell variable for the following commands; the directory and its
+evidence remain on disk.
+
+```sh
+mkdir -p _opam-testing-theorems/examples
+property_dir=$(mktemp -d "$PWD/_opam-testing-theorems/examples/shared-demo.XXXXXXXX")
+cp properties/unified_property_demo/Property.spectec "$property_dir/Property.spectec"
+
+python3 -B -m scripts.property.cli "$property_dir" prepare \
+  --spec specification/shared_property_demo/Specification.toml
+python3 -B scripts/check.py "$property_dir"
+```
+
+`prepare` creates the fixed `Original.v`, the initial `v001` candidate, and its
+equivalence proof. `check.py` verifies the complete candidate sequence. The demo
+uses shared [specification](specification/shared_property_demo/Specification.toml)
+and [adapter](adapters/shared_demo_actual/Adapter.toml) manifests.
+
+First compare a concrete input against the implementation and specification:
+
+```sh
+python3 -B -m scripts.property.cli "$property_dir" replay \
+  --implementation adapters/shared_demo_actual/Adapter.toml \
+  --input-json '{"x":{"type":"nat","value":"7"}}'
+python3 -B -m scripts.property.cli "$property_dir" replay \
+  --implementation adapters/shared_demo_reference/Adapter.toml \
+  --input-json '{"x":{"type":"nat","value":"7"}}'
+python3 -B -m scripts.property.cli "$property_dir" debug \
+  --input-json '{"x":{"type":"nat","value":"7"}}'
+```
+
+For `x = 7`, the actual adapter returns a value that fails the goal; the reference
+adapter and specification debug pass. Read `status_counts` and `results.json`
+in the reported result directory: successful command execution does not mean
+that the property passed. The wire type remains `"nat"` even though its Coq
+representation is `N`.
+
+To derive a generator and save inputs from a candidate:
+
+```sh
+python3 -B -m scripts.property.cli "$property_dir" sample \
+  --candidate v001 --count 12 --size 16 --seed 7
+```
+
+Generation checks the selected candidate's equivalence prefix before derivation.
+An equivalent predicate may still be unsuitable for the pinned QuickChick
+engine; reformulation is the experimental step. A derivation failure is distinct
+from an input that fails the tested property. On successful sampling, use the
+`samples_file` path from the reported JSON with `replay` or `debug`:
+
+```sh
+python3 -B -m scripts.property.cli "$property_dir" replay \
+  --implementation adapters/shared_demo_actual/Adapter.toml \
+  --samples-file /path/from/sample-report/samples.json
+```
+
+Generation and debug need no implementation adapter. The same saved inputs can
+be replayed against another compatible adapter.
+
+## Define and reformulate a property
+
+The shared demo's [Property.spectec](properties/unified_property_demo/Property.spectec)
+declares generated inputs, a goal, and ordered conditions:
 
 ```spectec
 property [external_result]:
@@ -69,118 +158,118 @@ property [external_result]:
   -- B: b c
 ```
 
-Here only `x` is generated. The conditions define the input predicate; `b`, `u`,
-and `c` are witnesses. The goal is checked during replay/debug, not generation.
-The current syntax accepts one property and one line of typed binders per file.
-Negated judgments such as `Exists:/ |- x` work in both the goal and conditions.
-P4-spectec's type, binding, and side-condition passes check them: the negated
-relation must have no output positions, and every argument must already be bound.
-To test whether an output-producing relation has a result, call it inside a
-zero-output helper such as `Exists`. Helpers may combine multiple calls, negation,
-and native-valid `otherwise` rules. Negation inverts success and `no_match`;
-adapter errors and timeouts retain their error status. Iteration and higher-order
-callback observation analysis still have property-workflow limitations and are
-diagnosed with source locations.
+Only `x` is generated. The conditions define the input predicate; `b`, `u`, and
+`c` are witnesses. The goal is evaluated during replay/debug. One property and
+one line of typed input binders are supported per file.
 
-Use the shared demo to follow the complete workflow:
-
-```sh
-# 1. Prepare the property and its initial equivalent candidate.
-python3 -B -m scripts.property.cli properties/unified_property_demo prepare --spec specification/shared_property_demo/Specification.toml
-
-# 2. Add candidates/v002, v003, ... and check the complete equivalence chain.
-python3 scripts/check.py properties/unified_property_demo
-
-# 3. Select a candidate, verify its prefix, derive a generator, and save inputs.
-python3 -B -m scripts.property.cli properties/unified_property_demo sample --candidate v001 --count 12 --size 16 --seed 7
-
-# 4. Replace <id> with the sample directory reported above.
-python3 -B -m scripts.property.cli properties/unified_property_demo replay --implementation adapters/shared_demo_actual/Adapter.toml --samples-file properties/unified_property_demo/.runs/sample-<id>/samples.json
-python3 -B -m scripts.property.cli properties/unified_property_demo debug --samples-file properties/unified_property_demo/.runs/sample-<id>/samples.json
+```text
+properties/<name>/
+├── Property.spectec
+├── Original.v
+├── candidates/
+│   ├── v001/{Candidate,Equivalence}.v
+│   └── v002/{Candidate,Equivalence}.v
+└── .runs/                         # ignored context, publications, and evidence
 ```
 
-`Specification.toml` owns `id`, ordered `sources`, and translation `profile`.
-`Adapter.toml` references that ID and supplies external relation commands,
-`conversion = "json-v1"`, and zero-based `observed_outputs`. Paths are relative
-to the manifest. The shared demo contains examples of both files. Property
-authors need no TOML or `Generator.v`.
-
-Each `Equivalence.v` proves `equivalent` against its immediate predecessor:
-Original for v001, then v001 for v002, and so on. Keep the specification and
-Original fixed. Proofs must close without extra axioms or admissions.
-`run.py <property> --candidate vNNN --derive-only` checks that prefix and derives
-without sampling; later incomplete candidates do not block it.
-
-Generation and debug need no adapter. Saved inputs can be replayed against
-another compatible implementation, such as `adapters/shared_demo_reference/`.
-The demo's actual implementation fails the goal at x=7; the reference and
-specification debug pass. A command's completion status is separate from the
-property outcomes in `status_counts` and `results.json`. `no_generation` means
-no input was produced, not a counterexample. Sampling proves neither generator
-soundness/completeness nor implementation correctness.
-
-Prepare stores new property translations in `.runs/publication/` and preserves
-existing fixed contexts at their recorded locations. `.runs/` is durable local
-state, not a disposable cache: it binds samples to the property, specification,
-candidate, and tool versions. Changed identities require fresh samples; keep old
-evidence. The legacy `property_replay_demo` retains its fixed source layout and
-uses `prepare`, `sample`, `replay`, and `debug` through the same CLI. In a new
-checkout, regenerate its ignored Coq sources and pass evidence before use:
+Keep the selected specification and `Original.v` fixed. Each `Equivalence.v`
+proves a theorem named `equivalent` against the immediately preceding predicate:
+Original → v001 → v002 → … . Candidate numbers start at 1 and are consecutive.
+Proofs must close without extra axioms or admissions. Write candidates as
+inductive predicates suitable for derivation; do not author `Generator.v`.
 
 ```sh
-python3 -B -m scripts.property.rocq
-python3 -B -m scripts.property.rocq --candidate-helper
+# Check every candidate's equivalence proof.
+python3 -B scripts/check.py "$property_dir"
+
+# Check only the selected prefix and derive without sampling.
+python3 -B scripts/run.py "$property_dir" --candidate v001 --derive-only
 ```
+
+Later incomplete candidates do not block an earlier selected prefix.
+`Specification.toml` selects an ID, ordered source files, and a translation
+profile. `Adapter.toml` references that ID and supplies external commands,
+`conversion = "json-v1"`, and zero-based `observed_outputs`. Manifest paths are
+relative to the manifest. Property authors need neither a search configuration
+JSON nor a per-property TOML file for this workflow.
+
+Negated judgments work in goals and conditions when the relation has no output
+positions and all arguments are bound. Output-producing calls can be composed
+inside zero-output helpers. Native-valid `otherwise` rules are supported;
+iteration and higher-order callback observation still have restrictions reported
+with source locations.
+
+## What is checked
+
+| Stage | Evidence and scope |
+| --- | --- |
+| Predicate reformulation | Coq checks the exact equivalence statement and the complete selected chain, with closed assumptions. |
+| Generator derivation and sampling | QuickChick derives and runs a generator. Generator soundness/completeness proofs are outside the `main` experiment's scope. |
+| Implementation replay | Records outcomes for concrete inputs, with specification, property, candidate, and implementation identities. |
+| Translation | Coq compilation and native regression tests check supported execution behavior; they do not establish a general translator semantic-equivalence theorem. |
+| Program_ok branch | Reconstructs proofs of concrete executions against a fixed translated P4 bundle and checks them with Coq, including `coqchk`. |
+
+Sampling is neither a proof of generator correctness/completeness nor a proof of
+implementation correctness. `no_generation` means no input was produced; it is
+not a counterexample. The pinned QuickChick fork still fails universe registration
+for some polymorphic generated terms, so successful translation does not imply
+successful generator derivation.
+
+## Repository and evidence
+
+| Location | Contents |
+| --- | --- |
+| [specification/](specification/) | Shared source specifications and manifests; regenerated Coq outputs are ignored. |
+| [properties/](properties/) | Property declarations, fixed originals, and candidate/proof sequences. |
+| [adapters/](adapters/) | Reusable implementation manifests and bindings. |
+| [scripts/property/](scripts/property/) | Preparation, generation, replay/debug, provenance checks, and native bridge sources. |
+| [translator/](translator/) | AL-to-Coq backend, Coq support, pinned profiles, and translator regressions. |
+| [environment/](environment/) | Environment wrapper, dependency pins, and compatibility checks. |
+| `<property>/.runs/` | Fixed context, generated Coq publications, samples, and execution evidence. |
+| `_opam-testing-theorems/` | Local installations, builds, archives, and verification logs. |
+
+`.runs/` is durable local state. It binds saved inputs to their original context;
+changed identities require a new context and fresh samples. Preserve old
+publications, logs, installations, and `_opam-popl18/` if present.
+
+Historical fixed examples retain their recorded numeric interface. Reuse them
+with their matching evidence, or start a new context from `Property.spectec` as
+above. Do not pair an old `nat` Original with a current `N` translation.
+The older explicit Pre/Goal interface remains in `scripts/property/legacy.py`.
 
 ## Translation and maintenance
 
 ```sh
-# Generate and compile a complete pinned specification (p4 or wasm).
-python3 scripts/translate.py --profile wasm --check
+# Translate and compile a complete pinned specification (p4 or wasm).
+python3 -B scripts/translate.py --profile wasm --check
 
-# After environment changes, or property-tool changes, respectively:
+# Check without updating the generated publication.
+python3 -B scripts/translate.py --profile wasm --check --no-publish
+
+# After environment or compatibility-example changes:
 bash environment/env.sh check
-python3 -B scripts/tests/parallel.py    # or a module/class/test prefix; -j N
+
+# After property infrastructure changes; accepts module/class/test prefixes.
+python3 -B scripts/tests/parallel.py
 
 # After translator changes:
 python3 -B translator/tests/check.py --suite all
 ```
 
-The translator compiles ignored copies before publishing final `.v` sources.
-Use `--check --no-publish` to verify without updating the publication.
-Execution relations model `det=true`: relations and ordinary functions keep the
-first successful value, scan the remaining branches, and report a second success
-as nondeterminism even when the values agree. Every visited branch passes on its
-final fresh count, including branches that unmatch. Tables and internal
-alternatives retain their first-success policy.
+The translator compiles ignored copies before publishing generated `.v` files.
+It emits direct `Generated/InductiveRelations_*.v` execution relations, exported
+through `Spec.v`. Public `*_execute` predicates carry inputs, initial `State`,
+`Outcome`, and final `State`; `Action` is the result type of builtin functions.
 
-The `_execute` arguments are unchanged; proofs that refer to individual
-constructors or the old error record need updating. External calls require an
-explicit Coq model through the backend's `--extern-coq` and `--extern` options;
-an unbound external has no execution evidence. The `determinism` suite (also
-included in `all`) checks these policies and error boundaries against the pinned
-interpreter and closed Coq proofs.
+Relations and ordinary functions follow `det=true`: keep the first successful
+value, scan remaining branches, and report a second success as nondeterminism
+even when the values agree. Every visited branch passes on its final fresh
+count, including branches that unmatch. Tables and internal alternatives retain
+their first-success policy. External calls need an explicit Coq model through
+`--extern-coq` and `--extern`; an unbound external has no execution evidence.
 
-Compilation and native regression tests do not establish a general translator
-semantic-equivalence theorem. Predicate equivalence remains mandatory;
-generator soundness/completeness are outside this experiment's scope.
-
-This branch is independent; do not merge it wholesale into `P4-spectec-based`
-or `pbt-experiments`, or modify their worktrees.
-
-Source `nat` translates to Coq `N`, and source `int` to `Z`, including literals,
-operations, builtin arguments/results, and wire codecs. Coq list indices,
-printing depth, execution counters, and QuickChick size/fuel remain `nat`.
-Generic type parameters and datatypes use `Type`; cumulative `ValueOps` allows
-concrete dictionaries to be used at the universe of a generic caller.
-Closed datatype groups use `Type@{Set}` to avoid spurious universe parameters
-on nullary constructors and their containing contexts.
-Generic datatype groups are cumulative. Execution predicates have monomorphic
-universe contexts, matching `Outcome`, `FunctionRef`, and `Call`; their ordinary
-type parameters still quantify over `Type`. This avoids duplicating hidden
-`Action` universes when composing predicates.
-Existing fixed `Original.v` files and publications retain their recorded numeric
-interface; a legacy `nat` Original cannot be paired with a new `N` translation.
-Use a new property context for that migration and preserve the old evidence.
-The pinned QuickChick fork still has a universe-registration failure for some
-polymorphic generated terms; successful translation is separate from derivation.
+Source `nat` maps to Coq `N`, and source `int` to `Z`. List indices, printing
+depth, execution counters, and QuickChick size/fuel remain Coq `nat`. Generic
+types use `Type` with cumulative datatypes and `ValueOps`; execution predicates
+use monomorphic universe contexts. Closed datatype groups use `Type@{Set}` to
+avoid unnecessary universe parameters.
