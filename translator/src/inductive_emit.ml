@@ -30,7 +30,7 @@ let variable (binding : binding) = Render.identifier binding.name
 
 (* Each listed P4 helper reduces to Return, Unmatched, or Raise after its
    arguments are supplied. A new helper needs an explicit review here; Fresh
-   is handled separately below because it changes State. *)
+   is handled separately below because it changes FreshState. *)
 let terminal_p4_helpers = [
   "sum_nat"; "max_nat"; "min_nat"; "sum_int"; "max_int"; "min_int";
   "text_to_int"; "int_to_text"; "split_text"; "strip_prefix";
@@ -72,54 +72,23 @@ let emit path outcome final =
   let binders = String.concat " " (List.map (fun (name, typ) ->
       "(" ^ name ^ " : " ^ typ ^ ")") path.variables) in
   let premises = String.concat "" (List.map (fun p -> p ^ " -> ") path.premises) in
-  let constructor = "| " ^ fresh "direct_case_" ^ " : forall " ^ binders ^ ", " ^
+  incr counter;
+  let constructor = "| " ^ Execution_api.case_name path.relation.name !counter ^ " : forall " ^ binders ^ ", " ^
       premises ^ string_of_path path outcome final in
-  path.relation.constructors <- path.relation.constructors @ [constructor]
+  path.relation.constructors <- path.relation.constructors @ [Render.finish constructor]
 
 let is_word = function
-  | 'a'..'z' | 'A'..'Z' | '0'..'9' | '_' -> true
+  | 'a'..'z' | 'A'..'Z' | '0'..'9' | '_' | '\'' -> true
   | _ -> false
 
 let identifiers ?(generated_only = true) source =
-  let length = String.length source in
-  let rec collect index quoted found =
-    if index >= length then found else
-    let c = source.[index] in
-    if c = '"' then collect (index + 1) (not quoted) found
-    else if quoted && c = '\\' && index + 1 < length then
-      collect (index + 2) quoted found
-    else if not quoted && is_word c then
-      let stop = ref (index + 1) in
-      while !stop < length && is_word source.[!stop] do incr stop done;
-      let token = String.sub source index (!stop - index) in
-      collect !stop quoted (if not generated_only || String.starts_with ~prefix:"v_" token then token :: found else found)
-    else collect (index + 1) quoted found
-  in
-  collect 0 false []
+  Render.identifiers source |> List.filter (fun token -> not generated_only || Render.is_local token)
 
-(* AL lowering sometimes embeds a Coq term in Literal. Replace only complete
-   generated identifiers, and never substitute inside a string literal. *)
 let substitute (environment : environment) source =
   let table = List.map (fun ((binding : binding), value) -> variable binding, parenthesize value) environment in
-  let buffer = Buffer.create (String.length source) in
-  let length = String.length source in
-  let rec visit index quoted =
-    if index < length then
-      let c = source.[index] in
-      if c = '"' then (Buffer.add_char buffer c; visit (index + 1) (not quoted))
-      else if quoted && c = '\\' && index + 1 < length then (
-        Buffer.add_char buffer c; Buffer.add_char buffer source.[index + 1];
-        visit (index + 2) quoted)
-      else if not quoted && is_word c then (
-        let stop = ref (index + 1) in
-        while !stop < length && is_word source.[!stop] do incr stop done;
-        let token = String.sub source index (!stop - index) in
-        Buffer.add_string buffer (match List.assoc_opt token table with Some v -> v | None -> token);
-        visit !stop quoted)
-      else (Buffer.add_char buffer c; visit (index + 1) quoted)
-  in
-  visit 0 false;
-  Buffer.contents buffer
+  Render.map_identifiers (fun token ->
+    if Render.is_local token then Option.value ~default:token (List.assoc_opt token table)
+    else token) source
 
 let without_names names environment =
   List.filter (fun ((binding : binding), _) ->
@@ -147,30 +116,24 @@ let rec render_expression environment value =
   | Apply (fn, arguments) ->
       Render.apply (render_expression environment fn)
         (List.map (render_expression environment) arguments)
-  | Match_term (scrutinee, branches) ->
+  | Match_term (scrutinee, arms) ->
       Render.par ("match " ^ render_expression environment scrutinee ^ " with " ^
-        String.concat " " (List.map (fun (pattern, branch) ->
+        String.concat " " (List.map (fun (pattern, arm) ->
           let scoped = without_names (identifiers pattern) environment in
-          "| " ^ pattern ^ " => " ^ render_expression scoped branch) branches) ^ " end")
+          "| " ^ pattern ^ " => " ^ render_expression scoped arm) arms) ^ " end")
   | Function name -> Render.reference_constructor name
 
 let expression path value = render_expression path.environment value
 let error path err = emit path ("Error " ^ parenthesize err) path.state
 
-let decoded_identifier raw =
-  if not (String.starts_with ~prefix:"v_" raw) then
-    raise (Unsupported ("unsupported pattern binder " ^ raw));
-  let bytes = String.sub raw 2 (String.length raw - 2) in
-  if String.length bytes mod 2 <> 0 then
-    raise (Unsupported ("malformed pattern binder " ^ raw));
-  try String.init (String.length bytes / 2) (fun i ->
-    Char.chr (int_of_string ("0x" ^ String.sub bytes (2 * i) 2)))
-  with Failure _ -> raise (Unsupported ("malformed pattern binder " ^ raw))
+let source_identifier token =
+  match Render.source_identifier token with Some source -> source
+  | None -> raise (Unsupported ("unknown internal pattern reference " ^ token))
 
 let rec pattern_literal_types action =
   let rec from_expression value =
     let direct = match value.term with
-      | Literal code when String.starts_with ~prefix:"v_" code &&
+      | Literal code when Render.is_local code &&
           identifiers code = [code] -> [code, value.typ]
       | _ -> [] in
     direct @ (match value.term with
@@ -179,8 +142,8 @@ let rec pattern_literal_types action =
       | Projection (x, _) -> from_expression x
       | Lambda (_, x) -> from_expression x
       | Apply (f, xs) -> from_expression f @ List.concat_map from_expression xs
-      | Match_term (x, branches) -> from_expression x @
-          List.concat_map (fun (_, branch) -> from_expression branch) branches
+      | Match_term (x, arms) -> from_expression x @
+          List.concat_map (fun (_, arm) -> from_expression arm) arms
       | Variable _ | Literal _ | Function _ -> []) in
   let children = match action.node with
     | Return value | Guard value -> from_expression value
@@ -188,17 +151,17 @@ let rec pattern_literal_types action =
     | Bind (_, left, right) -> pattern_literal_types left @ pattern_literal_types right
     | Alternatives actions -> List.concat_map pattern_literal_types actions
     | Negate inner -> pattern_literal_types inner
-    | Match (value, branches) -> from_expression value @
-        List.concat_map (fun (_, branch) -> pattern_literal_types branch) branches
+    | Match (value, arms) -> from_expression value @
+        List.concat_map (fun (_, arm) -> pattern_literal_types arm) arms
     | Local (_, value, right) -> from_expression value @ pattern_literal_types right
-    | Traverse (_, values, right) -> from_expression values @ pattern_literal_types right
+    | Iteration (_, values, right) -> from_expression values @ pattern_literal_types right
     | Primitive_action (_, args) -> List.concat_map from_expression args
     | Unmatch | Error _ | Fresh | Choose _ -> [] in
   children
 
-let pattern_binders scrutinee pattern branch =
+let pattern_binders scrutinee pattern arm =
   let names = List.sort_uniq String.compare (identifiers pattern) in
-  let inferred = pattern_literal_types branch in
+  let inferred = pattern_literal_types arm in
   List.map (fun raw ->
     let typ = match List.assoc_opt raw inferred with
       | Some typ -> typ
@@ -206,7 +169,7 @@ let pattern_binders scrutinee pattern branch =
           (match scrutinee.typ with Option typ when String.starts_with ~prefix:"Some " pattern -> typ
            | typ -> typ)
       | None -> raise (Unsupported ("cannot infer pattern binder type: " ^ raw ^ " in " ^ pattern)) in
-    {name = decoded_identifier raw; typ}, raw) names
+    {name = source_identifier raw; typ}, raw) names
 
 let rec expression_identifiers value =
   match value.term with
@@ -222,12 +185,12 @@ let rec expression_identifiers value =
       List.filter (fun name -> not (List.mem name bound)) (expression_identifiers body)
   | Apply (fn, arguments) ->
       expression_identifiers fn @ List.concat_map expression_identifiers arguments
-  | Match_term (scrutinee, branches) ->
+  | Match_term (scrutinee, arms) ->
       expression_identifiers scrutinee @
-      List.concat_map (fun (pattern, branch) ->
+      List.concat_map (fun (pattern, arm) ->
         let bound = identifiers pattern in
         List.filter (fun name -> not (List.mem name bound))
-          (expression_identifiers branch)) branches
+          (expression_identifiers arm)) arms
   | Function _ -> []
 let without_binding binding names =
   List.filter ((<>) (variable binding)) names
@@ -241,15 +204,15 @@ let rec free_action action =
   | Alternatives actions -> List.concat_map free_action actions
   | Unmatch | Error _ | Fresh | Choose _ -> []
   | Negate inner -> free_action inner
-  | Match (value, branches) ->
+  | Match (value, arms) ->
       expression_identifiers value @
-      List.concat_map (fun (pattern, branch) ->
+      List.concat_map (fun (pattern, arm) ->
         let bound = List.map (fun (binding, _) -> variable binding)
-            (pattern_binders value pattern branch) in
-        List.filter (fun name -> not (List.mem name bound)) (free_action branch)) branches
+            (pattern_binders value pattern arm) in
+        List.filter (fun name -> not (List.mem name bound)) (free_action arm)) arms
   | Local (binding, value, right) ->
       expression_identifiers value @ without_binding binding (free_action right)
-  | Traverse (binding, values, right) ->
+  | Iteration (binding, values, right) ->
       expression_identifiers values @ without_binding binding (free_action right)
   | Primitive_action (helper, arguments) ->
       identifiers helper @ List.concat_map expression_identifiers arguments
@@ -259,9 +222,9 @@ let relation name parameters arguments output =
 
 let parameter_binders parameters =
   List.map (fun name -> name, "Type") parameters @
-  List.map (fun name -> "ops_" ^ name, "ValueOps " ^ name) parameters
+  List.map (fun name -> name ^ "_ops", "ValueOps " ^ name) parameters
 
-let parameter_values parameters = parameters @ List.map (fun name -> "ops_" ^ name) parameters
+let parameter_values parameters = parameters @ List.map (fun name -> name ^ "_ops") parameters
 
 let render ?(normalize_computations = false) ctx bodies =
   (* Transparent source aliases are definitionally equal to their expansion.
@@ -284,7 +247,7 @@ let render ?(normalize_computations = false) ctx bodies =
     let known = List.map (fun (body : body) -> body.call_name) bodies in
     let all = ref [] in
     let computations = ref [] in
-    let branch_keys = ref [] in
+    let path_keys = ref [] in
     (* Keep metadata out of constructor patterns: the pinned generator tactic
        expands string literals during coverage analysis. Bind exact transparent
        computations only at emission, so clause lowering and fresh-state
@@ -292,9 +255,9 @@ let render ?(normalize_computations = false) ctx bodies =
     let emit path outcome final =
       let used = identifiers ~generated_only:false
         (String.concat " " (path.indices @ path.premises @ [outcome; final])) in
-      let keys = List.filter (fun (name, _) -> List.mem name used) !branch_keys in
+      let keys = List.filter (fun (name, _) -> List.mem name used) !path_keys in
       let path = {path with
-        variables = path.variables @ List.map (fun (name, _) -> name, "BranchId") keys;
+        variables = path.variables @ List.map (fun (name, _) -> name, "PathId") keys;
         premises = List.map (fun (name, helper) -> helper ^ " tt = " ^ name) keys @ path.premises} in
       emit path outcome final in
     let error path err = emit path ("Error " ^ parenthesize err) path.state in
@@ -305,7 +268,7 @@ let render ?(normalize_computations = false) ctx bodies =
       let count = normalized_name "fresh_count_" in
       let state = "{| next_fresh := " ^ count ^ " |}" in
       let path = if path.premises = [] &&
-          List.assoc_opt path.state path.variables = Some "State" &&
+          List.assoc_opt path.state path.variables = Some "FreshState" &&
           List.mem path.state path.indices then
         {path with state;
           indices = List.map (fun value -> if value = path.state then state else value) path.indices;
@@ -316,8 +279,8 @@ let render ?(normalize_computations = false) ctx bodies =
       path, count in
     let register value = all := !all @ [value]; value in
     let apply_relation = register
-      { (relation "R_apply" []
-           ["FunctionRef apply_input apply_output"; "apply_input"; "State"]
+      { (relation "Apply" []
+           ["FunctionRef apply_input apply_output"; "apply_input"; "FreshState"]
            (Type_parameter "apply_output")) with
         extra_quantifiers = ["apply_input", "Type"; "apply_output", "Type"] } in
     let reference_names = List.filter_map (function
@@ -346,8 +309,8 @@ let render ?(normalize_computations = false) ctx bodies =
             state = start;
             variables = parameter_binders parameters @
               List.map2 (fun name typ -> name, typ) args inputs @
-              [start, "State"; outcome, "Outcome " ^ parenthesize result_type; final, "State"];
-            premises = [applied (target_name ^ "_execute")
+              [start, "FreshState"; outcome, "EvalResult " ^ parenthesize result_type; final, "FreshState"];
+            premises = [applied (Execution_api.eval_name target_name)
               (parameter_values @ args @ [start; outcome; final])];
             environment = []} in
           emit path outcome final) reference_names;
@@ -359,56 +322,56 @@ let render ?(normalize_computations = false) ctx bodies =
         Data.parameter_name ctx p.Util.Source.it) signature.type_parameters in
       let parameter_values = parameter_values parameters in
       let parameter_binders = parameter_binders parameters in
-      let source_branches = match body.selection with
-        | Some selection -> selection.branches @ Option.to_list selection.otherwise
+      let source_paths = match body.selection with
+        | Some selection -> selection.paths @ Option.to_list selection.otherwise
         | None -> [] in
       let clauses = match body.selection with
-        | Some _ -> List.map(fun b->b.branch_action)source_branches
+        | Some _ -> List.map(fun b->b.path_action)source_paths
         | None -> [body.action] in
       let count = List.length clauses in
       let inputs = body.parameters in
       let input_types = List.map (fun (b : binding) -> type_string b.typ) inputs in
       let keys = List.mapi (fun index b ->
-        let name = "branch_key_" ^ string_of_int index in
-        let helper = body.call_name ^ "_branch_key_" ^ string_of_int index in
-        let value = "{| branch_name := " ^ Emit_data.quote b.branch_id ^
-          "; branch_location := " ^ Emit_data.quote(Util.Source.string_of_region b.branch_location) ^ " |}" in
+        let name = "path_id_" ^ string_of_int index in
+        let helper = Execution_api.path_id_name body.call_name (index + 1) in
+        let value = "{| path_name := " ^ Emit_data.quote b.path_id ^
+          "; path_location := " ^ Emit_data.quote(Util.Source.string_of_region b.path_location) ^ " |}" in
         computations := !computations @ [helper,
-          "Definition " ^ helper ^ " (_ : unit) : BranchId := " ^ value ^ "."];
-        (b.branch_id, b.branch_location), (name, helper)) source_branches in
-      branch_keys := List.map snd keys;
-      let branch_key b = fst (List.assoc (b.branch_id, b.branch_location) keys) in
-      let entry = register (relation (body.call_name ^ "_execute") parameters (input_types @ ["State"]) body.result) in
-      let branch_relation = match body.selection with
+          "Definition " ^ helper ^ " (_ : unit) : PathId := " ^ value ^ "."];
+        (b.path_id, b.path_location), (name, helper)) source_paths in
+      path_keys := List.map snd keys;
+      let path_key b = fst (List.assoc (b.path_id, b.path_location) keys) in
+      let entry = register (relation (Execution_api.eval_name body.call_name) parameters (input_types @ ["FreshState"]) body.result) in
+      let path_relation = match body.selection with
         | None -> entry
-        | Some _ -> register(relation(body.call_name ^ "_branch")parameters(input_types @ ["BranchId";"State"])body.result) in
-      let clause_relations = Array.make count branch_relation in
+        | Some _ -> register(relation(Execution_api.path_name body.call_name)parameters(input_types @ ["PathId";"FreshState"])body.result) in
+      let clause_relations = Array.make count path_relation in
       (match body.selection with None -> () | Some selection ->
         let result_type=type_string body.result in
-        let saved_type="option (BranchId * " ^ parenthesize result_type ^ ")" in
+        let saved_type="option (PathId * " ^ parenthesize result_type ^ ")" in
         let scan=register(relation(body.call_name ^ "_scan")parameters
-          (input_types @ ["list BranchId";saved_type;"State"])body.result) in
+          (input_types @ ["list PathId";saved_type;"FreshState"])body.result) in
         let args=parameter_values @ List.map variable inputs in
         let base_variables=parameter_binders @ List.map(fun(b:binding)->variable b,type_string b.typ)inputs in
         let env=List.map(fun b->b,variable b)inputs in
         let start="scan_start" and middle="scan_middle" and final="scan_final" in
         let value="scan_value" and outcome="scan_outcome" and saved="scan_saved" in
         let branch="scan_branch" and rest="scan_rest" and first="scan_first" and previous="scan_previous" in
-        let bcall b state out last=applied branch_relation.name(args @ [b;state;out;last]) in
+        let bcall b state out last=applied path_relation.name(args @ [b;state;out;last]) in
         let scall xs saved state out last=applied scan.name(args @ [xs;saved;state;out;last]) in
         let path rel extra indices premises={relation=rel;indices=args @ indices;state=start;
           variables=base_variables @ extra;premises;environment=env} in
-        let out_vars=[outcome,"Outcome " ^ parenthesize result_type;final,"State"] in
-        let keys="[" ^ String.concat "; " (List.map branch_key selection.branches) ^ "]" in
-        emit (path entry ([start,"State"] @ out_vars) [start]
+        let out_vars=[outcome,"EvalResult " ^ parenthesize result_type;final,"FreshState"] in
+        let keys="[" ^ String.concat "; " (List.map path_key selection.paths) ^ "]" in
+        emit (path entry ([start,"FreshState"] @ out_vars) [start]
           [scall keys "None" start outcome final]) outcome final;
-        emit (path scan [start,"State";first,"BranchId";value,result_type]
+        emit (path scan [start,"FreshState";first,"PathId";value,result_type]
           ["[]";"Some (" ^ first ^ ", " ^ value ^ ")";start] []) ("Success " ^ value) start;
         (match selection.otherwise with
-         | None -> emit(path scan [start,"State"] ["[]";"None";start][])"Unmatch" start
-         | Some fallback -> emit(path scan ([start,"State"] @ out_vars) ["[]";"None";start]
-             [bcall(branch_key fallback)start outcome final])outcome final);
-        let prefix=[start,"State";branch,"BranchId";rest,"list BranchId";middle,"State"] in
+         | None -> emit(path scan [start,"FreshState"] ["[]";"None";start][])"Unmatch" start
+         | Some fallback -> emit(path scan ([start,"FreshState"] @ out_vars) ["[]";"None";start]
+             [bcall(path_key fallback)start outcome final])outcome final);
+        let prefix=[start,"FreshState";branch,"PathId";rest,"list PathId";middle,"FreshState"] in
         let cons=branch ^ " :: " ^ rest in
         emit(path scan (prefix @ [saved,saved_type] @ out_vars) [cons;saved;start]
           [bcall branch start "Unmatch" middle;scall rest saved middle outcome final])outcome final;
@@ -423,12 +386,12 @@ let render ?(normalize_computations = false) ctx bodies =
             emit(path scan(prefix @ [value,result_type] @ out_vars) [cons;"None";start]
               [bcall branch start ("Success " ^ value) middle;
                scall rest ("Some (" ^ branch ^ ", " ^ value ^ ")")middle outcome final])outcome final;
-            emit(path scan(prefix @ [first,"BranchId";previous,result_type;value,result_type])
+            emit(path scan(prefix @ [first,"PathId";previous,result_type;value,result_type])
               [cons;"Some (" ^ first ^ ", " ^ previous ^ ")";start]
               [bcall branch start ("Success " ^ value) middle])
               ("Error (InternalErr (Nondeterminism " ^ first ^ " " ^ branch ^ "))")middle));
       let call_index = ref 0 in
-      let traverse_index = ref 0 in
+      let iteration_index = ref 0 in
       (* Lambda-close each computation over exactly the typed binders that it
          uses. The transparent definition hides polymorphic implementation
          constants from the tactic without changing its value. *)
@@ -517,7 +480,7 @@ let render ?(normalize_computations = false) ctx bodies =
                    type_string chosen_type;Emit_data.quote declaration.source_name;
                    Render.tuple args;path.state;event;final] in
             let base=add_premise (add_variable(add_variable path event
-              ("ExternalEvent " ^ parenthesize(type_string chosen_type)))final "State")evidence in
+              ("ExternalEvent " ^ parenthesize(type_string chosen_type)))final "FreshState")evidence in
             let base={base with state=final} in
             let value=fresh "external_value_" in
             success (add_premise(add_variable base value(type_string chosen_type))
@@ -534,15 +497,14 @@ let render ?(normalize_computations = false) ctx bodies =
             if call.target <> "#apply" && not (List.mem call.target known) then
               raise (Unsupported (body.call_name ^ ": unknown call target " ^ call.target));
             incr call_index;
-            let after_name = Printf.sprintf "%s_after_call_%d_at_%d"
-                body.call_name !call_index index in
+            let after_name = Execution_api.after_call_name body.call_name index !call_index in
             let captured = List.rev (List.filter (fun ((binding : binding), _) ->
               List.mem (variable binding) live ||
               (index < count && List.exists (fun (input : binding) -> input.name = binding.name) inputs))
                 path.environment) in
             let after = register (relation after_name parameters
                 (List.map (fun ((b : binding), _) -> type_string b.typ) captured @
-                 ["Outcome " ^ parenthesize (type_string call.result); "State"])
+                 ["EvalResult " ^ parenthesize (type_string call.result); "FreshState"])
                 path.relation.output) in
             let captured_values = List.map snd captured in
             let formal = List.map (fun (b, _) -> (b, variable b)) captured in
@@ -560,16 +522,16 @@ let render ?(normalize_computations = false) ctx bodies =
                   ([type_string input.typ; type_string call.result] @ args @
                    [path.state; call_result; call_state])
               | _ -> raise (Unsupported (body.call_name ^ ": malformed higher-order call"))
-              else applied (call.target ^ "_execute")
+              else applied (Execution_api.eval_name call.target)
                 (call_parameters @ args @ [path.state; call_result; call_state]) in
             let after_call = applied after.name
                 (parameter_values @ captured_values @ [call_result; call_state; outcome; final]) in
             let parent = path |> fun p -> add_variable p call_result
-                  ("Outcome " ^ parenthesize (type_string call.result)) in
-            let parent = add_variable parent call_state "State" in
+                  ("EvalResult " ^ parenthesize (type_string call.result)) in
+            let parent = add_variable parent call_state "FreshState" in
             let parent = add_variable parent outcome
-                ("Outcome " ^ parenthesize (type_string path.relation.output)) in
-            let parent = add_variable parent final "State" in
+                ("EvalResult " ^ parenthesize (type_string path.relation.output)) in
+            let parent = add_variable parent final "FreshState" in
             emit (parent |> fun p -> add_premise (add_premise p target) after_call) outcome final;
             let make_after call_outcome state extra =
               {relation = after; indices = parameter_values @ formal_values @ [call_outcome; state];
@@ -578,60 +540,59 @@ let render ?(normalize_computations = false) ctx bodies =
                premises = []; environment = formal} in
             let result_name = fresh "value_" in
             let success_path = make_after ("Success " ^ result_name) call_state
-                [result_name, type_string call.result; call_state, "State"] in
+                [result_name, type_string call.result; call_state, "FreshState"] in
             success success_path result_name;
-            let miss_path = make_after "Unmatch" call_state [call_state, "State"] in
+            let miss_path = make_after "Unmatch" call_state [call_state, "FreshState"] in
             miss miss_path;
             let err_name = fresh "error_" in
             let error_path = make_after ("Error " ^ err_name) call_state
-                [err_name, "ExecutionError"; call_state, "State"] in
+                [err_name, "ExecutionError"; call_state, "FreshState"] in
             fail error_path err_name
-        | Match (scrutinee, branches) ->
+        | Match (scrutinee, arms) ->
             let value = expression path scrutinee in
             let previous = ref [] in
-            List.iter (fun (pattern, branch) ->
-              let branch_path = List.fold_left (fun path prior ->
+            List.iter (fun (pattern, arm) ->
+              let arm_path = List.fold_left (fun path prior ->
                 add_premise path ("(match " ^ value ^ " with | " ^ prior ^
                   " => false | _ => true end) = true")) path !previous in
-              let binders = pattern_binders scrutinee pattern branch in
-              let branch_path = List.fold_left (fun path ((binding : binding), raw) ->
+              let binders = pattern_binders scrutinee pattern arm in
+              let arm_path = List.fold_left (fun path ((binding : binding), raw) ->
                 add_environment (add_variable path raw (type_string binding.typ)) binding raw)
-                  branch_path binders in
-              let branch_path = if pattern = "_" then branch_path else
-                add_premise branch_path (value ^ " = " ^ parenthesize pattern) in
-              compile index live branch branch_path success miss fail;
-              previous := !previous @ [pattern]) branches
-        | Traverse (binding, values, inner) ->
+                  arm_path binders in
+              let arm_path = if pattern = "_" then arm_path else
+                add_premise arm_path (value ^ " = " ^ parenthesize pattern) in
+              compile index live arm arm_path success miss fail;
+              previous := !previous @ [pattern]) arms
+        | Iteration (binding, values, inner) ->
             let element_type = match Lower_expr.unfold_type ctx values.typ with
               | List item -> item
-              | _ -> raise (Unsupported (body.call_name ^ ": Traverse expects a list")) in
-            incr traverse_index;
-            let traverse_name = Printf.sprintf "%s_traverse_%d_at_%d"
-                body.call_name !traverse_index index in
+              | _ -> raise (Unsupported (body.call_name ^ ": Iteration expects a list")) in
+            incr iteration_index;
+            let iteration_name = Execution_api.iteration_name body.call_name index !iteration_index in
             let captured = List.rev (List.filter (fun ((b : binding), _) ->
               List.mem (variable b) (free_action inner)) path.environment) in
             let captured_types = List.map (fun ((b : binding), _) -> type_string b.typ) captured in
             let captured_values = List.map snd captured in
             let aliases = List.mapi (fun ordinal ((b : binding), _) ->
-              {name = Printf.sprintf "#traverse-capture-%d-%d-%d"
-                  index !traverse_index ordinal; typ = b.typ}) captured in
+              {name = Printf.sprintf "#iteration-capture-%d-%d-%d"
+                  index !iteration_index ordinal; typ = b.typ}) captured in
             let formal = List.map (fun b -> b, variable b) aliases in
             let formal_values = List.map snd formal in
             let inherited = List.map2 (fun ((source : binding), _) alias ->
               source, variable alias) captured aliases in
-            let traverse = register (relation traverse_name parameters
-              (captured_types @ [type_string values.typ; "State"]) (List inner.result)) in
-            let start = fresh "traverse_start_" in
+            let iteration = register (relation iteration_name parameters
+              (captured_types @ [type_string values.typ; "FreshState"]) (List inner.result)) in
+            let start = fresh "iteration_start_" in
             let base_variables = parameter_binders @
               List.map (fun ((b : binding), _) -> variable b, type_string b.typ) formal @
-              [start, "State"] in
-            let base_path = {relation = traverse;
+              [start, "FreshState"] in
+            let base_path = {relation = iteration;
               indices = parameter_values @ formal_values @ ["[]"; start];
               state = start; variables = base_variables; premises = [];
               environment = inherited @ formal} in
             emit base_path "Success []" start;
-            let head = fresh "traverse_head_" in
-            let tail_binding = {name = Printf.sprintf "#traverse-tail-%d-%d" index !traverse_index;
+            let head = fresh "iteration_head_" in
+            let tail_binding = {name = Printf.sprintf "#iteration-tail-%d-%d" index !iteration_index;
               typ = values.typ} in
             let tail = variable tail_binding in
             let cons_path = {base_path with
@@ -642,36 +603,36 @@ let render ?(normalize_computations = false) ctx bodies =
             let cons_path = add_environment
               (add_environment cons_path tail_binding tail) binding head in
             let inner_success path value =
-              let rest = fresh "traverse_rest_" in
-              let final = fresh "traverse_final_" in
-              let rec_call outcome = applied traverse.name
+              let rest = fresh "iteration_rest_" in
+              let final = fresh "iteration_final_" in
+              let rec_call outcome = applied iteration.name
                 (parameter_values @ formal_values @ [tail; path.state; outcome; final]) in
               let success_path = path |> fun p ->
-                add_variable (add_variable p rest (type_string (List inner.result))) final "State" in
+                add_variable (add_variable p rest (type_string (List inner.result))) final "FreshState" in
               emit (add_premise success_path (rec_call ("Success " ^ rest)))
                 ("Success (" ^ value ^ " :: " ^ rest ^ ")") final;
-              let miss_path = add_variable path final "State" in
+              let miss_path = add_variable path final "FreshState" in
               emit (add_premise miss_path (rec_call "Unmatch")) "Unmatch" final;
-              let err = fresh "traverse_error_" in
-              let error_path = add_variable (add_variable path err "ExecutionError") final "State" in
+              let err = fresh "iteration_error_" in
+              let error_path = add_variable (add_variable path err "ExecutionError") final "FreshState" in
               emit (add_premise error_path (rec_call ("Error " ^ err)))
                 ("Error " ^ err) final in
             compile index (tail :: formal_values) inner cons_path inner_success
               (fun path -> emit path "Unmatch" path.state)
               (fun path err -> emit path ("Error " ^ parenthesize err) path.state);
-            let result = fresh "traverse_result_" in
-            let final = fresh "traverse_state_" in
-            let call outcome = applied traverse.name
+            let result = fresh "iteration_result_" in
+            let final = fresh "iteration_state_" in
+            let call outcome = applied iteration.name
               (parameter_values @ captured_values @
                 [expression path values; path.state; outcome; final]) in
             let success_path = add_variable (add_variable path result
-              (type_string (List inner.result))) final "State" in
+              (type_string (List inner.result))) final "FreshState" in
             success (add_premise {success_path with state = final}
               (call ("Success " ^ result))) result;
-            let miss_path = add_variable path final "State" in
+            let miss_path = add_variable path final "FreshState" in
             miss (add_premise {miss_path with state = final} (call "Unmatch"));
-            let err = fresh "traverse_error_" in
-            let error_path = add_variable (add_variable path err "ExecutionError") final "State" in
+            let err = fresh "iteration_error_" in
+            let error_path = add_variable (add_variable path err "ExecutionError") final "FreshState" in
             fail (add_premise {error_path with state = final}
               (call ("Error " ^ err))) err
         | Primitive_action ("(@P4.fresh_typeId Call)", []) when ctx.Context.profile.name = "p4" ->
@@ -707,14 +668,14 @@ let render ?(normalize_computations = false) ctx bodies =
       Array.iteri (fun i clause ->
         let index = i + 1 in
         call_index := 0;
-        traverse_index := 0;
+        iteration_index := 0;
         let relation = clause_relations.(i) in
         let initial_state = fresh "start_" in
         let indices = parameter_values @ List.map variable inputs @
-          (match body.selection with None -> [] | Some _ -> [branch_key(List.nth source_branches i)]) @ [initial_state] in
+          (match body.selection with None -> [] | Some _ -> [path_key(List.nth source_paths i)]) @ [initial_state] in
         let variables = parameter_binders @
             List.map (fun (b : binding) -> variable b, type_string b.typ) inputs @
-            [initial_state, "State"] in
+            [initial_state, "FreshState"] in
         let environment = List.map (fun b -> b, variable b) inputs in
         let path = {relation; indices; state = initial_state; variables;
                     premises = []; environment} in
@@ -729,13 +690,13 @@ let render ?(normalize_computations = false) ctx bodies =
         "name",`String rel.name; "parameters",`List(List.map(fun s->`String s)rel.parameters);
         "constructors",`List(List.map(fun s->`String s)rel.constructors)]) !all);
       "branches", `List(List.concat_map(fun(body:body)->match body.selection with None->[]|Some selection->
-        List.mapi(fun index b->`Assoc["call",`String body.call_name;"id",`String b.branch_id;
-          "helper",`String(body.call_name ^ "_branch_key_" ^ string_of_int index);
-          "location",`String(Util.Source.string_of_region b.branch_location);
-          "otherwise",`Bool((match selection.otherwise with Some f->f.branch_id=b.branch_id|None->false))])
-          (selection.branches @ Option.to_list selection.otherwise))bodies)];
+        List.mapi(fun index b->`Assoc["call",`String body.call_name;"id",`String b.path_id;
+          "helper",`String(Execution_api.path_id_name body.call_name (index + 1));
+          "location",`String(Util.Source.string_of_region b.path_location);
+          "otherwise",`Bool((match selection.otherwise with Some f->f.path_id=b.path_id|None->false))])
+          (selection.paths @ Option.to_list selection.otherwise))bodies)];
     let render_relation first item =
-      (* Outcome, FunctionRef and Call have fixed universe contexts. Keep their
+      (* EvalResult, FunctionRef and Call have fixed universe contexts. Keep their
          execution predicates monomorphic too: hidden Action universe instances
          otherwise multiply at every dependent predicate, despite unchanged
          Type-valued inputs. Type parameters themselves remain quantified. *)
@@ -745,7 +706,7 @@ let render ?(normalize_computations = false) ctx bodies =
            "(" ^ name ^ " : " ^ typ ^ ")")
              (item.extra_quantifiers @ parameter_binders item.parameters)) ^ ", ") ^
       String.concat " -> " (item.arguments @
-        ["Outcome " ^ parenthesize (type_string item.output); "State"; "Prop"]) ^
+        ["EvalResult " ^ parenthesize (type_string item.output); "FreshState"; "Prop"]) ^
       " :=\n" ^ String.concat "\n" item.constructors in
     let relations = Array.of_list !all in
     let count = Array.length relations in
@@ -813,7 +774,7 @@ let render ?(normalize_computations = false) ctx bodies =
       | block :: rest when size + String.length block > 750_000 && current <> [] ->
           chunk [block] (String.length block) ((String.concat "\n\n" (List.rev current) ^ "\n") :: result) rest
       | block :: rest -> chunk (block :: current) (size + String.length block) result rest in
-    let blocks = List.map snd !computations @ blocks in
+    let blocks = List.map (fun (_, code) -> Render.finish code) !computations @ blocks in
     Ok (chunk [] 0 [] blocks)
   with Unsupported reason ->
     Error [{stage = "inductive"; location = !current_location;

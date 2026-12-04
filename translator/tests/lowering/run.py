@@ -75,6 +75,14 @@ def run(suite: str, backend: Path, run_dir: Path | None = None) -> Path:
         case_record = {'profile': profile, 'inputs': [{'path': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()} for path in inputs],
                        'status': 'failed', 'source': str(source), 'data_only': data_only}
         report['cases'][name] = case_record
+        if data_only and name == 'representative':
+            generated = (source / 'Types_0000.v').read_text()
+            for symbol in ['type_tree', 'type_tree_make', 'type_tree_load_LABEL',
+                           'type_tree_load_CHILDREN', 'type_forest_EMPTY', 'type_forest_NODE',
+                           'type_forest_NODE_load', 'type_ordered_variant_rank',
+                           'type_mixed_variant_0', 'type_opaque_external', 'T_ops']:
+                assert symbol in generated, symbol
+            assert 'g_fixture_' not in generated
         if data_only:
             support = target / 'support'
             support.mkdir()
@@ -89,7 +97,14 @@ def run(suite: str, backend: Path, run_dir: Path | None = None) -> Path:
             # success as a compilation check.
             compiled = {'commands': []}
             try:
-                driver.compile_generated(source, profile, target, compiled)
+                if name == 'locals':
+                    spec = importlib.util.spec_from_file_location(
+                        'local_scope_checks', ROOT / 'translator/tests/inductive/test_inductive.py')
+                    checks_module = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(checks_module)
+                    checks_module.compile_generated(driver, source, profile, target, compiled)
+                else:
+                    driver.compile_generated(source, profile, target, compiled)
             finally:
                 report['commands'].extend(compiled['commands'])
                 case_record['coq_sources'] = compiled.get('coq_sources', [])
@@ -126,6 +141,7 @@ def run(suite: str, backend: Path, run_dir: Path | None = None) -> Path:
         elif suite == 'lowering':
             case('sequential', 'fixture', [tests / 'lowering/sequential.watsup'], tests / 'lowering/SequentialChecks.v')
             case('fresh', 'p4', [tests / 'lowering/fresh.watsup'], tests / 'lowering/FreshChecks.v')
+            case('locals', 'fixture', [tests / 'lowering/locals.watsup'], tests / 'lowering/LocalChecks.v')
         else:
             raise ValueError(f'unknown fixture suite: {suite}')
         report['coq_compiled'] = True

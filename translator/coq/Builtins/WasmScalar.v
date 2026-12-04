@@ -16,30 +16,30 @@ Definition signed (width value : Z) : Z :=
   let v := wrap width value in if v <? pow2 (width - 1) then v else v - pow2 width.
 Definition valid_word (width value : Z) : bool := (0 <=? value) && (value <? pow2 width).
 Definition bool_nat (b : bool) : N := if b then 1%N else 0%N.
-Definition failure {A} (kind : ErrorKind) (detail : string) : Outcome A :=
+Definition failure {A} (kind : ErrorKind) (detail : string) : EvalResult A :=
   Error (primitive_error kind detail).
-Definition lift {Call A} (result : Outcome A) : Action Call A :=
+Definition lift {Call A} (result : EvalResult A) : Action Call A :=
   match result with Success x => Return x | Unmatch => Unmatched | Error e => Raise e end.
 (* interp-al converts BuiltinError to clause backtracking.  The eval_* donor
    functions catch every OCaml exception and raise BuiltinError themselves. *)
-Definition catch_eval_builtin {A} (result : Outcome A) : Outcome A :=
+Definition catch_eval_builtin {A} (result : EvalResult A) : EvalResult A :=
   match result with Success x => Success x | _ => Unmatch end.
 (* Direct byte helpers raise BuiltinError only for their explicit bounds check.
    Their host integer conversion exceptions are outside that catch boundary. *)
-Definition catch_bounds_builtin {A} (result : Outcome A) : Outcome A :=
+Definition catch_bounds_builtin {A} (result : EvalResult A) : EvalResult A :=
   match result with
   | Error e => match e with HostRaised h => match host_kind h with BuiltinException => Unmatch | _ => Error e end | _ => Error e end
   | other => other
   end.
-Definition map_outcome {A B} (f : A -> B) (x : Outcome A) : Outcome B :=
+Definition map_outcome {A B} (f : A -> B) (x : EvalResult A) : EvalResult B :=
   match x with Success a => Success (f a) | Unmatch => Unmatch | Error e => Error e end.
-Definition bind_outcome {A B} (x : Outcome A) (f : A -> Outcome B) : Outcome B :=
+Definition bind_outcome {A B} (x : EvalResult A) (f : A -> EvalResult B) : EvalResult B :=
   match x with Success a => f a | Unmatch => Unmatch | Error e => Error e end.
-Definition checked {A} (ok : bool) (value : A) : Outcome A :=
+Definition checked {A} (ok : bool) (value : A) : EvalResult A :=
   if ok then Success value else failure (HostKind HostConversion) "invalid Wasm numeric representation".
-Definition unsupported {A} : Outcome A := failure (HostKind HostAssertion) "unsupported opcode".
-Definition type_error {A} : Outcome A := failure (HostKind HostTypeError) "numeric operand type mismatch".
-Definition nth_error {A} (index : Z) : Outcome A :=
+Definition unsupported {A} : EvalResult A := failure (HostKind HostAssertion) "unsupported opcode".
+Definition type_error {A} : EvalResult A := failure (HostKind HostTypeError) "numeric operand type mismatch".
+Definition nth_error {A} (index : Z) : EvalResult A :=
   if index <? 0 then failure (HostKind HostInvalidArgument) "List.nth"
   else failure (HostKind HostFailure) "nth".
 Definition scalar_binary (width : Z) (op : string) (a b : N) : N :=
@@ -77,15 +77,15 @@ Definition bytes_of_i32 (n : N) : list N := encode_bytes 4 (Z.of_N n).
 (* Native i32/i64_of_bytes accept arbitrary natural elements; no Char.chr conversion. *)
 Definition i32_of_bytes (bytes : list N) : N := Z.to_N (wrap 32 (decode_bytes bytes)).
 Definition i64_of_bytes (bytes : list N) : N := Z.to_N (wrap 64 (decode_bytes bytes)).
-Definition v128_of_bytes (bytes : list N) : Outcome N :=
+Definition v128_of_bytes (bytes : list N) : EvalResult N :=
   checked (valid_bytes bytes) (Z.to_N (decode_bytes bytes)).
 Definition machine_max : Z := host_int_max.
 Definition machine_nat (n : N) := Z.of_N n <=? machine_max.
 Definition machine_index (n : Z) := (0 <=? n) && (n <=? machine_max).
-Definition zero_bytes (n : N) : Outcome (list N) := checked (machine_nat n) (repeat 0%N (N.to_nat n)).
+Definition zero_bytes (n : N) : EvalResult (list N) := checked (machine_nat n) (repeat 0%N (N.to_nat n)).
 (* repeat_byte preserves its input byte value, including noncanonical natural aliases. *)
-Definition repeat_byte (b n : N) : Outcome (list N) := checked (machine_nat n) (repeat b (N.to_nat n)).
-Definition slice_bytes_z (bytes : list N) (offset count : Z) : Outcome (list N) :=
+Definition repeat_byte (b n : N) : EvalResult (list N) := checked (machine_nat n) (repeat b (N.to_nat n)).
+Definition slice_bytes_z (bytes : list N) (offset count : Z) : EvalResult (list N) :=
   if machine_index offset && machine_index count then
     if host_sum_overflows offset count then
       failure (HostKind HostInvalidArgument) "Value_array.sub"
@@ -93,9 +93,9 @@ Definition slice_bytes_z (bytes : list N) (offset count : Z) : Outcome (list N) 
     then Success (firstn (Z.to_nat count) (skipn (Z.to_nat offset) bytes))
     else failure ExternalAbort "slice_bytes out of bounds"
   else failure (HostKind HostConversion) "slice_bytes machine integer overflow".
-Definition slice_bytes (bytes : list N) (offset count : N) : Outcome (list N) :=
+Definition slice_bytes (bytes : list N) (offset count : N) : EvalResult (list N) :=
   slice_bytes_z bytes (Z.of_N offset) (Z.of_N count).
-Definition replace_bytes_z (bytes : list N) (offset : Z) (replacement : list N) : Outcome (list N) :=
+Definition replace_bytes_z (bytes : list N) (offset : Z) (replacement : list N) : EvalResult (list N) :=
   if machine_index offset then
     if host_sum_overflows offset (Z.of_nat (List.length replacement)) then
       failure (HostKind HostInvalidArgument) "Value_array.replace_slice"
@@ -104,7 +104,7 @@ Definition replace_bytes_z (bytes : list N) (offset : Z) (replacement : list N) 
       (List.app replacement (skipn (Z.to_nat offset + List.length replacement) bytes)))
     else failure ExternalAbort "replace_bytes out of bounds"
   else failure (HostKind HostConversion) "replace_bytes machine integer overflow".
-Definition replace_bytes (bytes : list N) (offset : N) (replacement : list N) : Outcome (list N) :=
+Definition replace_bytes (bytes : list N) (offset : N) (replacement : list N) : EvalResult (list N) :=
   replace_bytes_z bytes (Z.of_N offset) replacement.
 (* Coq strings, like the donor OCaml strings, contain bytes already encoded as UTF-8. *)
 Definition bytes_of_text (text : string) : list N := map (fun c => N.of_nat (nat_of_ascii c)) (string_bytes text).
@@ -114,7 +114,7 @@ Definition clamp (width : Z) (sign : bool) (x : Z) : Z :=
   wrap width (Z.max lo (Z.min hi x)).
 Fixpoint leading_zeroes (bits : list Z) : nat :=
   match bits with [] => 0%nat | x :: xs => if x =? 0 then S (leading_zeroes xs) else 0%nat end.
-Definition integer_unary (width : Z) (op : string) (pack_width x : Z) : Outcome Z :=
+Definition integer_unary (width : Z) (op : string) (pack_width x : Z) : EvalResult Z :=
   if valid_word width x then
   let bits := map (fun i => lane 1 x (Z.of_nat i)) (seq 0 (Z.to_nat width)) in
   if String.eqb op "Clz" then Success (Z.of_nat (leading_zeroes (rev bits))) else
@@ -128,7 +128,7 @@ Definition integer_unary (width : Z) (op : string) (pack_width x : Z) : Outcome 
   if String.eqb op "Abs" then Success (wrap width (Z.abs (signed width x))) else
   if String.eqb op "Neg" then Success (wrap width (-x)) else unsupported
   else failure (HostKind HostConversion) "integer operand out of range".
-Definition integer_binary (width : Z) (op : string) (a b : Z) : Outcome Z :=
+Definition integer_binary (width : Z) (op : string) (a b : Z) : EvalResult Z :=
   if valid_word width a && valid_word width b then
   let sa := signed width a in let sb := signed width b in let shift := b mod width in
   if String.eqb op "Add" then Success (wrap width (a+b)) else
@@ -159,7 +159,7 @@ Definition integer_binary (width : Z) (op : string) (a b : Z) : Outcome Z :=
   if String.eqb op "SubSatU" then Success (clamp width false (a-b)) else
   if String.eqb op "Q15MulRSatS" || String.eqb op "RelaxedQ15MulRS" then Success (clamp 16 true (Z.shiftr (sa*sb+16384) 15)) else unsupported
   else failure (HostKind HostConversion) "integer operand out of range".
-Definition integer_compare (width : Z) (op : string) (a b : Z) : Outcome bool :=
+Definition integer_compare (width : Z) (op : string) (a b : Z) : EvalResult bool :=
   if valid_word width a && valid_word width b then
   let sa := signed width a in let sb := signed width b in
   if String.eqb op "Eq" then Success (a =? b) else

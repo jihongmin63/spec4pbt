@@ -34,7 +34,7 @@ let conjunction xs = List.fold_right (fun x rest -> apply "andb" [x;rest]) xs "t
 let tuple_pattern xs = match xs with []->"tt" | [x]->x | _-> par (String.concat ", " xs)
 let rec ops_expr = function
   | Unit -> "unit_ops" | Bool -> "bool_ops" | Nat -> "nat_ops" | Int -> "int_ops" | Text -> "text_ops"
-  | Type_parameter n -> "ops_" ^ n
+  | Type_parameter n -> n ^ "_ops"
   | Named(n,ts) -> apply (ops_name n) (List.map render_type ts @ List.map ops_expr ts)
   | List t -> apply "list_ops" [ops_expr t] | Option t -> apply "option_ops" [ops_expr t]
   | Product [] -> "unit_ops"
@@ -50,9 +50,9 @@ let rec ops_expr = function
       "unparse_value := fun x => match x with "^tuple_pattern xs^" => match "^merge_optional ", " unparsed^" with None => None | Some text => Some "^par(append[quote "(";"text";quote ")"])^" end end |}"
   | Function_ref _ -> "function_ref_ops"
 let params ps = String.concat " " (List.map (fun p -> par (p ^ " : Type")) ps)
-let capabilities ps = String.concat " " (List.map (fun p -> par ("ops_" ^ p ^ " : ValueOps " ^ p)) ps)
+let capabilities ps = String.concat " " (List.map (fun p -> par (p ^ "_ops" ^ " : ValueOps " ^ p)) ps)
 let instantiated n ps = apply n ps
-let source ctx name = Context.String_map.find name ctx.Context.by_generated_name
+let source ctx name = Context.String_map.find name ctx.Context.types_by_generated_name
 let record_ctor ctx name = Data.record_constructor ctx (source ctx name).source_name
 let rec replace substitutions = function
   | Type_parameter p as t -> Option.value ~default:t (List.assoc_opt p substitutions)
@@ -171,7 +171,7 @@ let render ctx modules =
   let request_cross t u =
     match List.find_opt(fun(t0,u0,_)->t=t0 && u=u0) !cross_requests with
     |Some(_,_,name)->name
-    |None->let name=Context.generated_name ctx.Context.profile "cross" (string_of_int(List.length !cross_requests)) in
+    |None->let name="cross_compare_" ^ string_of_int(List.length !cross_requests) in
         cross_requests := !cross_requests @ [t,u,name];name in
   let rec cross t a u c =
     let t=expand [] t and u=expand [] u in
@@ -187,7 +187,7 @@ let render ctx modules =
             |t::ts,x::xs,u::us,y::ys->cross t x u y::fields ts xs us ys |_->[] in
           "match "^a^", "^c^" with "^tuple_pattern xs^", "^tuple_pattern ys^" => "^sequence(fields ts xs us ys)(if List.length ts=List.length us then "Eq" else if List.length ts<List.length us then "Lt" else "Gt")^" end"
       | _ when source_tag t >= 0 && source_tag t <> source_tag u -> if source_tag t < source_tag u then "Lt" else "Gt"
-      | Named _,Named _ -> let name=request_cross t u in let ps=cross_parameters t u in apply name ((ps @ List.map(fun p->"ops_"^p)ps) @ [a;c])
+      | Named _,Named _ -> let name=request_cross t u in let ps=cross_parameters t u in apply name ((ps @ List.map(fun p->p ^ "_ops")ps) @ [a;c])
       | _ -> Data.fail no_region "VariantT" ("source mixfix comparison requires comparison across distinct argument types: " ^ render_type t ^ " / " ^ render_type u)
   in
   let mixed_comparison da ca xs db cb ys =
@@ -234,7 +234,7 @@ let render ctx modules =
             let rs=ranks d in
             let exceptional=List.filter_map(fun other->if c.constructor_name=other.constructor_name then None else
               let py,ys=pattern other(fn^"b") in match mixed_comparison d c xs d other ys with Known _->None|code->Some(" | "^py^" => "^comparison_term code))cs in
-            String.concat "" exceptional ^ (if List.length exceptional+1=List.length cs then "" else " | _ => Nat.compare "^string_of_int(List.assoc c.constructor_name rs)^" "^apply(n^"_rank")(List.map render_type ts@["y"])) in
+            String.concat "" exceptional ^ (if List.length exceptional+1=List.length cs then "" else " | _ => Nat.compare "^string_of_int(List.assoc c.constructor_name rs)^" "^apply(n^"_variant_rank")(List.map render_type ts@["y"])) in
           "match y with | "^py^" => "^same^others^" end"))cs)^" end" in
       nested_stack:=List.tl !nested_stack;
       let ty=render_type typ in
@@ -331,12 +331,12 @@ let render ctx modules =
     let aliases=List.filter(function Alias _->true|_->false)m.declarations in
     List.iter(fun d->if List.length(constructors d)>1 then (
       let n=Data.declaration_name d and ps=Data.declaration_parameters d in let rs=ranks d in
-      line("Definition "^n^"_rank "^params ps^" (x : "^instantiated n ps^") : nat := match x with "^
+      line("Definition "^n^"_variant_rank "^params ps^" (x : "^instantiated n ps^") : nat := match x with "^
         String.concat " " (List.map(fun c->let p,_=pattern c "_" in "| "^p^" => "^string_of_int(List.assoc c.constructor_name rs))(constructors d))^" end.")))concrete;
     List.iter(fun d->if List.length(constructors d)>1 then (
       let n=Data.declaration_name d and ps=Data.declaration_parameters d in
       List.iter(fun c->let p,vs=pattern c "field" in
-        line("Definition "^c.constructor_name^"_payload "^params ps^" (x : "^instantiated n ps^") : option "^par(render_type(Product(List.map inline c.fields)))^" := match x with | "^p^" => Some "^tuple_pattern vs^" | _ => None end.")) (constructors d)))concrete;
+        line("Definition "^c.constructor_name^"_load "^params ps^" (x : "^instantiated n ps^") : option "^par(render_type(Product(List.map inline c.fields)))^" := match x with | "^p^" => Some "^tuple_pattern vs^" | _ => None end.")) (constructors d)))concrete;
     List.iter(fun op ->
       let bodies=List.map(fun d ->
         let body_buffer=Buffer.create 2000 in let line text=Buffer.add_string body_buffer (text^"\n") in
@@ -352,14 +352,14 @@ let render ctx modules =
             if List.length(constructors d)=1 then "match y with | "^q^" => "^same^" end" else
               let otherwise=if op=`Eq then "false" else
                 let ranks=ranks d in
-                let fallback="Nat.compare "^string_of_int(List.assoc c.constructor_name ranks)^" "^apply(n^"_rank")(ps@["y"]) in
+                let fallback="Nat.compare "^string_of_int(List.assoc c.constructor_name ranks)^" "^apply(n^"_variant_rank")(ps@["y"]) in
                 let exceptional=List.filter_map(fun other ->
                   if other.constructor_name=c.constructor_name then None else
                   let py,ys=pattern other "b" in
                   match mixed_comparison d c xs d other ys with
                   | Known _ -> None | code -> Some(" | "^py^" => "^comparison_term code)) (constructors d) in
                 if exceptional=[] then fallback else "match y with "^String.concat "" exceptional^" | _ => "^fallback^" end" in
-              "match "^apply(c.constructor_name^"_payload")(ps@["y"])^" with | Some "^tuple_pattern ys^" => "^same^" | None => "^otherwise^" end"))) (constructors d);
+              "match "^apply(c.constructor_name^"_load")(ps@["y"])^" with | Some "^tuple_pattern ys^" => "^same^" | None => "^otherwise^" end"))) (constructors d);
         line "end";Buffer.contents body_buffer) concrete in
       let helpers=ref [] in
       if op=`Cmp then (
@@ -372,10 +372,10 @@ let render ctx modules =
         Hashtbl.add emitted_cross name true;name^" "^params ps^" "^capabilities ps^" (x : "^render_type t^") (y : "^render_type u^") {struct x} : comparison := "^body) !helpers in
       emit_function_components (bodies@helper_bodies)) [`Eq;`Cmp;`Print;`Unparse];
     List.iter(fun d -> let n=Data.declaration_name d and ps=Data.declaration_parameters d in
-      let args=(ps @ List.map(fun p->"ops_"^p)ps) in
+      let args=(ps @ List.map(fun p->p ^ "_ops")ps) in
       line("Definition "^ops_name n^" "^params ps^" "^capabilities ps^" : ValueOps "^par(instantiated n ps)^" := {| equal_value := "^apply(equal_name n)args^"; compare_value := "^apply(compare_name n)args^"; print_value := "^apply(print_name n)args^"; unparse_value := "^apply(unparse_name n)args^" |}."))concrete;
     List.iter(function Alias(n,ps,t)-> let t=inline t in
       line("Definition "^ops_name n^" "^params ps^" "^capabilities ps^" : ValueOps "^par(instantiated n ps)^" := "^ops_expr t^".");
-      List.iter(fun(op,suffix)->line("Definition "^n^suffix^" "^params ps^" "^capabilities ps^" := "^apply op [apply (ops_name n) (ps @ List.map(fun p->"ops_"^p)ps)]^"."))["equal_value","_equal";"compare_value","_compare";"print_value","_print";"unparse_value","_unparse"]|_->())aliases;
+      List.iter(fun(op,suffix)->line("Definition "^n^suffix^" "^params ps^" "^capabilities ps^" := "^apply op [apply (ops_name n) (ps @ List.map(fun p->p ^ "_ops")ps)]^"."))["equal_value","_equal";"compare_value","_compare";"print_value","_print";"unparse_value","_unparse"]|_->())aliases;
     line "")modules;
   Buffer.contents b

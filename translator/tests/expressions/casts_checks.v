@@ -4,64 +4,64 @@ Require Import Types Casts.
 Import ListNotations.
 Open Scope N_scope.
 
-Example cast_nat_int : g_fixture_cast_0 7%N = Some 7%Z.
+Example cast_nat_int : cast_from_N_to_Z 7%N = Some 7%Z.
 Proof. reflexivity. Qed.
-Example cast_negative : g_fixture_cast_1 (-1)%Z = None.
+Example cast_negative : cast_from_Z_to_N (-1)%Z = None.
 Proof. reflexivity. Qed.
-Example cast_zero : g_fixture_cast_1 0%Z = Some 0%N.
+Example cast_zero : cast_from_Z_to_N 0%Z = Some 0%N.
 Proof. reflexivity. Qed.
-Example cast_list_success : g_fixture_cast_2 [2%Z;0%Z] = Some [2%N;0%N].
+Example cast_list_success : cast_from_list_Z_end_to_list_N_end [2%Z;0%Z] = Some [2%N;0%N].
 Proof. reflexivity. Qed.
-Example cast_list_failure : g_fixture_cast_2 [2%Z;(-1)%Z] = None.
+Example cast_list_failure : cast_from_list_Z_end_to_list_N_end [2%Z;(-1)%Z] = None.
 Proof. reflexivity. Qed.
-Example cast_option_empty : g_fixture_cast_3 None = Some None.
+Example cast_option_empty : cast_from_option_Z_end_to_option_N_end None = Some None.
 Proof. reflexivity. Qed.
-Example cast_option_failure : g_fixture_cast_3 (Some (-1)%Z) = None.
+Example cast_option_failure : cast_from_option_Z_end_to_option_N_end (Some (-1)%Z) = None.
 Proof. reflexivity. Qed.
-Example cast_tuple : g_fixture_cast_4 (2%N, Some 3%Z, [4%Z]) =
+Example cast_tuple : cast_from_product_N_and_option_Z_end_and_list_Z_end_end_to_product_Z_and_option_N_end_and_list_N_end_end (2%N, Some 3%Z, [4%Z]) =
   Some (2%Z, Some 3%N, [4%N]).
 Proof. reflexivity. Qed.
-Example cast_variant : g_fixture_cast_5 (g_fixture_case_narrow_x3a_0 3%N) =
-  Some (g_fixture_case_broad_x3a_0 3%Z).
+Example cast_variant : cast_from_type_narrow_to_type_broad (type_narrow_VALUE 3%N) =
+  Some (type_broad_VALUE 3%Z).
 Proof. reflexivity. Qed.
-Example cast_variant_missing : g_fixture_cast_6 g_fixture_case_broad_x3a_1 = None.
+Example cast_variant_missing : cast_from_type_broad_to_type_narrow type_broad_OTHER = None.
 Proof. reflexivity. Qed.
-Example cast_variant_field_failure : g_fixture_cast_6 (g_fixture_case_broad_x3a_0 (-1)%Z) = None.
+Example cast_variant_field_failure : cast_from_type_broad_to_type_narrow (type_broad_VALUE (-1)%Z) = None.
 Proof. reflexivity. Qed.
-Example cast_alias : g_fixture_cast_7 (g_fixture_case_narrow_x3a_0 1%N) =
-  Some (g_fixture_case_broad_x3a_0 1%Z).
+Example cast_alias : cast_from_type_aliasNarrow_to_type_aliasBroad (type_narrow_VALUE 1%N) =
+  Some (type_broad_VALUE 1%Z).
 Proof. reflexivity. Qed.
-Example cast_recursive : g_fixture_cast_8
-  (g_fixture_case_narrowTree_x3a_1 [g_fixture_case_narrowTree_x3a_2
-    (Some (g_fixture_case_narrowTree_x3a_0 3%N))]) =
-  Some (g_fixture_case_broadTree_x3a_1 [g_fixture_case_broadTree_x3a_2
-    (Some (g_fixture_case_broadTree_x3a_0 3%Z))]).
+Example cast_recursive : cast_from_type_narrowTree_to_type_broadTree
+  (type_narrowTree_BRANCH [type_narrowTree_OPTIONAL
+    (Some (type_narrowTree_LEAF 3%N))]) =
+  Some (type_broadTree_BRANCH [type_broadTree_OPTIONAL
+    (Some (type_broadTree_LEAF 3%Z))]).
 Proof. reflexivity. Qed.
-Example cast_recursive_failure : g_fixture_cast_9
-  (g_fixture_case_broadTree_x3a_1 [g_fixture_case_broadTree_x3a_3]) = None.
+Example cast_recursive_failure : cast_from_type_broadTree_to_type_narrowTree
+  (type_broadTree_BRANCH [type_broadTree_EXTRA]) = None.
 Proof. reflexivity. Qed.
-Example cast_generic : g_fixture_cast_10 (@g_fixture_case_tagged_x3a_0 N 4%N) =
-  Some (@g_fixture_case_tagged_x3a_0 Z 4%Z).
+Example cast_generic : cast_from_type_tagged_of_N_end_to_type_tagged_of_Z_end (@type_tagged_TAG N 4%N) =
+  Some (@type_tagged_TAG Z 4%Z).
 Proof. reflexivity. Qed.
-Example cast_record_invariant : g_fixture_cast_11 (@g_fixture_record_invariant N 1%N) = None.
+Example cast_record_invariant : cast_from_type_invariant_of_N_end_to_type_invariant_of_Z_end (@type_invariant_make N 1%N) = None.
 Proof. reflexivity. Qed.
-Example cast_nested_generic : g_fixture_cast_12
-  (g_fixture_case_nestedNarrow_x3a_1 (g_fixture_case_bag_x3a_0
-    [g_fixture_case_nestedNarrow_x3a_0])) =
-  Some (g_fixture_case_nestedBroad_x3a_1 (g_fixture_case_bag_x3a_0
-    [g_fixture_case_nestedBroad_x3a_0])).
+Example cast_nested_generic : cast_from_type_nestedNarrow_to_type_nestedBroad
+  (type_nestedNarrow_WRAP (type_bag_BAG
+    [type_nestedNarrow_STOP])) =
+  Some (type_nestedBroad_WRAP (type_bag_BAG
+    [type_nestedBroad_STOP])).
 Proof. reflexivity. Qed.
-Example cast_nested_generic_failure : g_fixture_cast_13
-  (g_fixture_case_nestedBroad_x3a_1 (g_fixture_case_bag_x3a_0
-    [g_fixture_case_nestedBroad_x3a_2])) = None.
+Example cast_nested_generic_failure : cast_from_type_nestedBroad_to_type_nestedNarrow
+  (type_nestedBroad_WRAP (type_bag_BAG
+    [type_nestedBroad_EXTRA])) = None.
 Proof. reflexivity. Qed.
-Example cast_mutual : g_fixture_cast_14
-  (g_fixture_case_mutualNarrowA_x3a_0 (g_fixture_case_mutualNarrowB_x3a_0 None)) =
-  Some (g_fixture_case_mutualBroadA_x3a_0 (g_fixture_case_mutualBroadB_x3a_0 None)).
+Example cast_mutual : cast_from_type_mutualNarrowA_to_type_mutualBroadA
+  (type_mutualNarrowA_A (type_mutualNarrowB_B None)) =
+  Some (type_mutualBroadA_A (type_mutualBroadB_B None)).
 Proof. reflexivity. Qed.
-Example cast_mutual_failure : g_fixture_cast_15
-  (g_fixture_case_mutualBroadA_x3a_0 g_fixture_case_mutualBroadB_x3a_2) = None.
+Example cast_mutual_failure : cast_from_type_mutualBroadA_to_type_mutualNarrowA
+  (type_mutualBroadA_A type_mutualBroadB_EXTRA) = None.
 Proof. reflexivity. Qed.
-Example cast_parametric_identity (T : Type) (x : g_fixture_type_tagged T) :
-  g_fixture_cast_16 T x = Some x.
+Example cast_parametric_identity (T : Type) (x : type_tagged T) :
+  cast_from_type_tagged_of_T_end_to_type_tagged_of_T_end T x = Some x.
 Proof. reflexivity. Qed.

@@ -7,6 +7,7 @@ import json
 import re
 import shutil
 import subprocess
+import os
 import sys
 
 sys.dont_write_bytecode = True
@@ -23,7 +24,7 @@ def automation(source, boundaries=False):
             if match:
                 current = match[1]
                 relations[current] = []
-            match = re.match(r'\| (direct_case_\d+) :', line)
+            match = re.match(r"\| ([A-Za-z_][A-Za-z0-9_']*_case_\d+) :", line)
             if match and current:
                 relations[current].append(match[1])
     text = ('From Coq Require Import String List.\n'
@@ -76,12 +77,12 @@ def run(backend, frontend, directory):
         if name == 'boundaries':
             bindings = ['--extern-coq', FIXTURES / 'BoundaryModels.v']
             for function, model in [
-                ('echo', 'echo_model'), ('returned_x5f_miss', 'returned_miss_model'),
-                ('returned_x5f_abort', 'returned_abort_model'), ('thrown_x5f_miss', 'thrown_miss_model'),
-                ('host_x5f_throw', 'host_model'),
-                ('callback_x5f_extern', '(callback_model g_p4_dec_inner_execute)'),
+                ('echo', 'echo_model'), ('returned_miss', 'returned_miss_model'),
+                ('returned_abort', 'returned_abort_model'), ('thrown_miss', 'thrown_miss_model'),
+                ('host_throw', 'host_model'),
+                ('callback_extern', '(callback_model inner_eval)'),
             ]:
-                bindings += ['--extern', f'g_p4_dec_{function}={model}']
+                bindings += ['--extern', f'{function}={model}']
         if not generated:
             execute([backend, *bindings, '--profile', 'p4', '--input', FIXTURES / f'{name}.watsup',
                      '--output', source, '--manifest', target / 'manifest.json'], target / 'generate.log')
@@ -117,7 +118,7 @@ def run(backend, frontend, directory):
         (harness / 'dune').write_text('(executable (name native) '
             '(libraries pass lang domain util diagnostic yojson unix runtime interface interp backend_sim))\n')
         execute(['bash', ROOT / 'environment/env.sh', 'frontend', 'dune', 'build',
-                 '--root', native_source, '-j', '2', 'p4spec/determinism_tests/native.exe'], directory / 'native-build.log')
+                 '--root', native_source, '-j', os.environ.get('JOBS', '1'), 'p4spec/determinism_tests/native.exe'], directory / 'native-build.log')
         native = native_source / '_build/default/p4spec/determinism_tests/native.exe'
         table = directory / 'table/spec'
         execute([native, FIXTURES / 'policies.watsup', table], directory / 'native-policies.log')

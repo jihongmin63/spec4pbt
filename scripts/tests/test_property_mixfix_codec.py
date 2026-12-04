@@ -7,7 +7,7 @@ import unittest
 
 from scripts.property.bridge import build_bridge
 from scripts.property.codec import decode_input
-from scripts.property.coq_codec import constructor_schema, render_input_codec
+from scripts.property.coq_codec import constructor_schema, render_input_codec, render_type_generators
 from scripts.property.compiler import compile_debug, compile_spec
 from scripts.property.debug import debug
 from scripts.property import rocq
@@ -67,23 +67,26 @@ class MixfixCodecTests(unittest.TestCase):
     def test_translated_coq_encoder_roundtrips_every_mixfix_shape(self):
         # Use the actual translator's metadata and constructor symbols. Extraction
         # passes each constructor, including escaped structural IDs, to the bridge.
-        run, publication = rocq._generate_property(SOURCE, self.config, inventory=True)
+        run, publication = rocq._generate_property(SOURCE, self.config)
         plan = json.loads((publication / 'PropertyPlan.json').read_text())
         schema = plan['type_schema']
         self.assertEqual(schema, self.model.type_schema)
         declaration = schema['token']
         coq_type = declaration['coq_type']
         cases = declaration['constructors']
-        constructors = ['| ' + case['coq_name'] + ' : ' + ' -> '.join(
-            [coq_type if typ == 'token' else {'nat': 'N', 'int': 'Z', 'text': 'string'}.get(typ, typ) for typ in case['fields']] + [coq_type])
-            for case in cases]
+        generated = (publication / 'Generated/Types_0000.v').read_text()
+        self.assertIn('Inductive ' + coq_type + ' ', generated)
+        for case in cases:
+            self.assertIn('| ' + case['coq_name'] + ' :', generated)
+        rocq.translate.compile_generated(publication, 'fixture', run, {'commands': []})
         values = ['(' + ' '.join([case['coq_name']] + [
             cases[-1]['coq_name'] if typ == 'token' else '7' for typ in case['fields']]) + ')'
             for case in cases]
         source = 'From QuickChick Require Import QuickChick.\n' + \
             'From Coq Require Import String Ascii ZArith List.\n' + \
             'Import ListNotations.\nOpen Scope string_scope.\n' + \
-            f'Inductive {coq_type} : Type :=\n' + '\n'.join(constructors) + '.\n' + \
+            'From FixtureSpec.Generated Require Import Types_0000.\n' + \
+            render_type_generators(schema) + \
             f'Record Input := mkInput {{ input_t : {coq_type} }}.\n' + \
             render_input_codec(self.model.inputs, schema) + \
             'Definition values := [' + ';'.join('encode_input (mkInput ' + v + ')' for v in values) + '].\n' + \
@@ -91,7 +94,7 @@ class MixfixCodecTests(unittest.TestCase):
         from scripts.tests.test_property_type_generators import TypeGeneratorTests
         wires = TypeGeneratorTests.extract(self, source, '''let () =
   List.iter (fun value -> List.iter print_char value; print_newline ()) Generator.values
-''')
+''', coq_flags=['-Q', run / 'support', 'ALCoq', '-Q', publication, 'FixtureSpec'])
         self.assertEqual([wire['t'] for wire in wires], self.values())
         program = compile_debug(self.model)
         for wire, expected in zip(wires, [10, 11, 12, 13, 14, 15, 16, 99, 99]):

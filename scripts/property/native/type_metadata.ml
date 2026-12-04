@@ -13,12 +13,6 @@ let rec normalize seen typ = match typ.it with
        | _ -> typ)
   | _ -> typ
 let wire_type typ = Al.Print.string_of_typ (normalize [] typ)
-let encode value =
-  let b=Buffer.create(String.length value) in
-  String.iter(fun c->match c with 'a'..'z'|'A'..'Z'|'0'..'9'->Buffer.add_char b c
-    |_->Buffer.add_string b (Printf.sprintf "_x%02x_" (Char.code c))) value;
-  Buffer.contents b
-let coq_name namespace value = "g_fixture_" ^ namespace ^ "_" ^ encode value
 (* Structural IDs retain atom kinds, punctuation, brackets, suffixes, and
    argument positions. Source regions and generated Coq names are excluded. *)
 let atom_key atom = Yojson.Safe.to_string (Domain.Atom.to_yojson atom.it)
@@ -68,8 +62,9 @@ let schema spec =
         let constructors=List.mapi(fun index (nottyp,_,_)->
           let mixop,fields=Domain.Mixfix.split nottyp.it in
           `Assoc["name",`String(constructor_token ~cases:mixops mixop);
-            "coq_name",`String(coq_name "case" (id.it ^ ":" ^ string_of_int index));
+            "coq_name",`String(Naming.variant_name (Naming.type_name id.it)
+              mixops index);
             "fields",`List(List.map(fun t->`String(wire_type t))fields)])cases in
-        Some(id.it,`Assoc["coq_type",`String(coq_name "type" id.it);
+        Some(id.it,`Assoc["coq_type",`String(Naming.type_name id.it);
                           "constructors",`List constructors])
     |_->None)spec |> fun fields -> `Assoc fields

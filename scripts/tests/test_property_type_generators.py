@@ -22,7 +22,7 @@ Open Scope string_scope.
 
 
 class TypeGeneratorTests(unittest.TestCase):
-    def extract(self, source, driver):
+    def extract(self, source, driver, *, coq_flags=()):
         checks = ROOT / '_opam-testing-theorems/checks'
         checks.mkdir(parents=True, exist_ok=True)
         directory = Path(tempfile.mkdtemp(prefix='property-type-generators.', dir=checks))
@@ -38,7 +38,7 @@ class TypeGeneratorTests(unittest.TestCase):
             return result.stdout
 
         env = ['bash', str(ROOT / 'environment/env.sh')]
-        command(0, env + ['coqc', '-q', 'Probe.v'])
+        command(0, env + ['coqc', '-q', *map(str, coq_flags), 'Probe.v'])
         runner.normalize_extraction(directory, 'generator')
         compiler = env + ['ocamlfind', 'ocamlopt', '-package', 'zarith,unix',
                           '-linkpkg', '-rectypes', '-w', '-a']

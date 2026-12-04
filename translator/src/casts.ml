@@ -14,11 +14,11 @@ let rec free = function
   | Function_ref {parameters;inputs;output} ->
       List.filter (fun p -> not (List.mem p parameters)) (List.concat_map free (output::inputs))
   | _ -> []
-let register ctx source target =
+let register _ctx source target =
   match List.find_opt (fun r -> r.source=source && r.target=target) !requests with
   | Some r -> r
   | None ->
-      let r={source;target;name=Context.generated_name ctx.Context.profile "cast" (string_of_int (List.length !requests));
+      let r={source;target;name="cast_from_" ^ Naming.type_token source ^ "_to_" ^ Naming.type_token target;
         parameters=List.sort_uniq String.compare (free source @ free target)} in
       requests := !requests @ [r];r
 let head r = Emit_data.apply r.name r.parameters

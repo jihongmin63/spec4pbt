@@ -4,6 +4,7 @@ from pathlib import Path
 import json
 import shutil
 import subprocess
+import os
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -16,9 +17,9 @@ def main():
     harness = source / 'p4spec/p4_mapping_test'
     shutil.copytree(ROOT / 'translator/src', harness)
     shutil.copy2(Path(__file__).with_name('mapping_test.ml'), harness / 'mapping_test.ml')
-    (harness / 'dune').write_text('(executable (name mapping_test) (modules mapping_test context coq_ir data emit_data casts render lower_expr wasm_bindings builtins) (libraries pass lang domain util diagnostic yojson unix))\n')
+    (harness / 'dune').write_text('(executable (name mapping_test) (modules mapping_test naming execution_api context coq_ir data emit_data casts render lower_expr wasm_bindings builtins) (libraries pass lang domain util diagnostic yojson unix))\n')
     command = ['bash', str(ROOT / 'environment/env.sh'), 'frontend', 'dune', 'exec',
-               '--root', str(source), 'p4spec/p4_mapping_test/mapping_test.exe', '--',
+               '--root', str(source), '-j', os.environ.get('JOBS', '1'), 'p4spec/p4_mapping_test/mapping_test.exe', '--',
                str(Path(__file__).with_name('mapping.watsup')), str(run)]
     result = subprocess.run(command, cwd=source, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     (run / 'mapping.log').write_text(result.stdout)

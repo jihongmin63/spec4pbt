@@ -15,10 +15,10 @@ Record Input := mkInput { input_n : N }.
   {| show := fun i => show (input_n i) |}.
 
 Inductive predicate : Input -> Prop :=
-| two_fresh : forall (n : N) (first second : string) (middle final : State),
-    g_p4_dec_fresh_x5f_typeId_execute {| next_fresh := 0 |}
+| two_fresh : forall (n : N) (first second : string) (middle final : FreshState),
+    fresh_typeId_eval {| next_fresh := 0 |}
       (Success first) middle ->
-    g_p4_dec_fresh_x5f_typeId_execute middle (Success second) final ->
+    fresh_typeId_eval middle (Success second) final ->
     predicate (mkInput n).
 
 Definition encode_input (i : Input) : N := input_n i.

@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import os
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -46,14 +47,14 @@ def main():
                         ignore=shutil.ignore_patterns('_build', '_opam', '.git'))
         backend = build / 'p4spec/cast_tests'
         backend.mkdir()
-        for name in ['context.ml', 'coq_ir.ml', 'data.ml', 'emit_data.ml', 'casts.ml']:
+        for name in ['naming.ml', 'context.ml', 'coq_ir.ml', 'data.ml', 'emit_data.ml', 'casts.ml']:
             shutil.copy2(ROOT / 'translator/src' / name, backend / name)
         shutil.copy2(HERE / 'casts_driver.ml', backend / 'cast_driver.ml')
         (backend / 'dune').write_text('(executable (name cast_driver) '
-            '(modules cast_driver context coq_ir data emit_data casts) '
+            '(modules cast_driver naming context coq_ir data emit_data casts) '
             '(libraries pass lang domain util diagnostic yojson unix))\n')
         env = ['bash', ROOT / 'environment/env.sh']
-        execute(env + ['frontend', 'dune', 'build', '--root', build, '-j', '2',
+        execute(env + ['frontend', 'dune', 'build', '--root', build, '-j', os.environ.get('JOBS', '1'),
                        'p4spec/cast_tests/cast_driver.exe'], ROOT, run / 'build.log')
         executable = build / '_build/default/p4spec/cast_tests/cast_driver.exe'
         for name in ['fixture'] + (['p4', 'wasm'] if args.full else []):

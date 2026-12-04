@@ -6,7 +6,7 @@ Set Universe Polymorphism.
 Open Scope string_scope.
 Open Scope Z_scope.
 Inductive CauseTag := InternalTag | HostTag : HostErrorKind -> CauseTag.
-Definition kind {A} (x : Outcome A) : option CauseTag :=
+Definition kind {A} (x : EvalResult A) : option CauseTag :=
   match x with Error (HostRaised h) => Some (HostTag (host_kind h)) | Error (InternalErr _) => Some InternalTag | _ => None end.
 Example scalar_add : i32_add 8 9 = 17%N. Proof. vm_compute. reflexivity. Qed.
 Example arbitrary_natural_byte : i32_of_bytes [256%N] = 256%N. Proof. vm_compute. reflexivity. Qed.
@@ -137,7 +137,7 @@ Example caught_bounds_unmatches :
   catch_bounds_builtin (slice_bytes [] 0 1) = Unmatch.
 Proof. vm_compute. reflexivity. Qed.
 Example host_conversion_is_uncaught :
-  catch_bounds_builtin (failure (HostKind HostConversion) "bad" : Outcome Z) =
+  catch_bounds_builtin (failure (HostKind HostConversion) "bad" : EvalResult Z) =
   failure (HostKind HostConversion) "bad".
 Proof. reflexivity. Qed.
 Print Assumptions caught_wrong_operand_unmatches.

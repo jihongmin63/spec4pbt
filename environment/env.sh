@@ -25,7 +25,8 @@ fi
 # All opam state, including initialization and temporary/cache files, is local.
 export OPAMROOT="$state/opam-root" OPAMLOGS="$state/logs/opam"
 export TMPDIR="$state/tmp" XDG_CACHE_HOME="$state/cache"
-export OPAMJOBS="${JOBS:-2}"
+export JOBS="${JOBS:-1}"
+export OPAMJOBS="$JOBS"
 unset OPAMSWITCH OPAM_SWITCH_PREFIX
 mkdir -p "$OPAMROOT" "$OPAMLOGS" "$TMPDIR" "$XDG_CACHE_HOME" "$state/sources" "$state/build" "$state/logs"
 opam_root() { local command=$1; shift; opam "$command" --root="$OPAMROOT" "$@"; }
@@ -111,7 +112,7 @@ PY
     # only that metadata in a fresh build directory, preserving source inputs.
     dependencies=$(mktemp -d "$state/build/frontend-dependencies.XXXXXXXX")
     cp "$frontend_source/dune-project" "$dependencies/"
-    opam_frontend exec --set-switch -- dune build --root "$dependencies" p4spectec.opam
+    opam_frontend exec --set-switch -- dune build --root "$dependencies" -j "$OPAMJOBS" p4spectec.opam
     opam_frontend install "$dependencies/p4spectec.opam" --deps-only --yes --jobs="$OPAMJOBS"
     opam_frontend switch export "$dependencies/installed.export" --full
     frontend_version=$(opam_frontend exec --set-switch -- ocamlc -version)

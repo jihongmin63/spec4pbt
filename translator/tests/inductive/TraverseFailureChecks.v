@@ -9,29 +9,29 @@ Open Scope string_scope.
 
 Open Scope N_scope.
 
-Definition state n : State := {| next_fresh := n |}.
+Definition state n : FreshState := {| next_fresh := n |}.
 
 Lemma first_step_succeeds :
-  g_p4_dec_step_execute 0 (state 0) (Success 0) (state 1).
+  step_eval 0 (state 0) (Success 0) (state 1).
 Proof.
   unfold state. direct_construct.
 Qed.
 
 Lemma second_step_unmatches :
-  g_p4_dec_step_execute 1 (state 1) Unmatch (state 2).
+  step_eval 1 (state 1) Unmatch (state 2).
 Proof.
   unfold state. direct_construct.
 Qed.
 
 Lemma remaining_list_unmatches :
-  g_p4_dec_each_x5f_step_traverse_1_at_1 [1; 2]
+  each_step_path_1_iteration_1 [1; 2]
     (state 1) Unmatch (state 2).
 Proof.
   unfold state. direct_construct.
 Qed.
 
 Lemma first_failure_stops_iteration :
-  g_p4_dec_each_x5f_step_execute [0; 1; 2]
+  each_step_eval [0; 1; 2]
     (state 0) Unmatch (state 2).
 Proof.
   unfold state. direct_construct.
@@ -40,24 +40,24 @@ Qed.
 Print Assumptions first_failure_stops_iteration.
 
 Theorem first_step_error_propagates x xs s err t :
-  g_p4_dec_step_execute x s (Error err) t ->
-  g_p4_dec_each_x5f_step_execute (x :: xs) s (Error err) t.
+  step_eval x s (Error err) t ->
+  each_step_eval (x :: xs) s (Error err) t.
 Proof.
   intros. direct_construct.
 Qed.
 
 Theorem successful_step_preserves_tail_error x xs s value middle err t :
-  g_p4_dec_step_execute x s (Success value) middle ->
-  g_p4_dec_each_x5f_step_traverse_1_at_1 xs middle (Error err) t ->
-  g_p4_dec_each_x5f_step_execute (x :: xs) s (Error err) t.
+  step_eval x s (Success value) middle ->
+  each_step_path_1_iteration_1 xs middle (Error err) t ->
+  each_step_eval (x :: xs) s (Error err) t.
 Proof.
   intros. direct_construct.
 Qed.
 
 Theorem successful_step_preserves_tail_unmatch x xs s value middle t :
-  g_p4_dec_step_execute x s (Success value) middle ->
-  g_p4_dec_each_x5f_step_traverse_1_at_1 xs middle Unmatch t ->
-  g_p4_dec_each_x5f_step_execute (x :: xs) s Unmatch t.
+  step_eval x s (Success value) middle ->
+  each_step_path_1_iteration_1 xs middle Unmatch t ->
+  each_step_eval (x :: xs) s Unmatch t.
 Proof.
   intros. direct_construct.
 Qed.
@@ -66,7 +66,7 @@ Print Assumptions first_step_error_propagates.
 Print Assumptions successful_step_preserves_tail_error.
 Print Assumptions successful_step_preserves_tail_unmatch.
 
-Definition step_result n s : Outcome N :=
+Definition step_result n s : EvalResult N :=
   if andb
       (equal_value text_ops "FRESH__0"
         (String.append "FRESH__" (print_nat (next_fresh s))))
@@ -75,12 +75,12 @@ Definition step_result n s : Outcome N :=
 
 
 Lemma step_direct n s o t :
-  g_p4_dec_step_execute n s o t <->
+  step_eval n s o t <->
   o = step_result n s /\ t = state (S (next_fresh s)).
 Proof.
   destruct s as [counter]. split.
   - intro H. repeat invert_generated;
-      unfold g_p4_dec_fresh_x5f_typeId_fresh_text in *;
+      unfold fresh_typeId_fresh_text in *;
       unfold step_result; cbn [String.append next_fresh] in *;
       repeat match goal with
       | E : equal_value _ _ _ = _ |- _ => rewrite E
@@ -97,14 +97,14 @@ Qed.
 
 
 Lemma each_direct xs s o t :
-  g_p4_dec_each_x5f_step_execute xs s o t <->
-  g_p4_dec_each_x5f_step_traverse_1_at_1 xs s o t.
+  each_step_eval xs s o t <->
+  each_step_path_1_iteration_1 xs s o t.
 Proof.
   split.
   - intro H. repeat first [
-      invert_relation g_p4_dec_each_x5f_step_execute
-      | invert_relation g_p4_dec_each_x5f_step_scan
-      | invert_relation g_p4_dec_each_x5f_step_branch ]; assumption.
+      invert_relation each_step_eval
+      | invert_relation each_step_scan
+      | invert_relation each_step_eval_path ]; assumption.
   - intro H. destruct o; direct_construct.
 Qed.
 

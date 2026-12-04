@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import subprocess
+import os
 import shutil
 import sys
 import tempfile
@@ -71,7 +72,7 @@ Qed.
         frontend, _ = driver.prepare_backend(
             ROOT / '_opam-testing-theorems/sources/p4-spectec', run)
         build = subprocess.run(['bash', str(ROOT / 'environment/env.sh'), 'frontend',
-                                'dune', 'build', '--root', str(frontend), '-j', '2',
+                                'dune', 'build', '--root', str(frontend), '-j', os.environ.get('JOBS', '1'),
                                 'p4spec/al_to_coq/main.exe'], capture_output=True,
                                text=True, timeout=240)
         (run / 'backend.log').write_text(build.stdout + build.stderr)

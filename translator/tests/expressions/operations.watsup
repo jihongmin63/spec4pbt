@@ -44,3 +44,8 @@ var s : store
 
 dec $nested(store, nat, nat) : store
 def $nested(s, n_i, n_new) = s[.DATA[n_i].ITEM = n_new]
+
+var a : bool
+
+dec $implication(bool, bool) : bool
+def $implication(a, b) = a => b

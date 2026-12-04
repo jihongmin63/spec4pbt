@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 import json
 from pathlib import Path
 import shutil
+import os
 import subprocess
 import sys
 import tempfile
@@ -108,7 +109,7 @@ def prepare_backend(run, supplied=None):
     if supplied is None:
         source, _ = driver.prepare_backend(source, run.path)
         run.execute(['bash', ROOT / 'environment/env.sh', 'frontend', 'dune', 'build',
-                     '--root', source, '-j', '2', 'p4spec/al_to_coq/main.exe'], 'backend-build.log')
+                     '--root', source, '-j', os.environ.get('JOBS', '1'), 'p4spec/al_to_coq/main.exe'], 'backend-build.log')
         backend = source / '_build/default/p4spec/al_to_coq/main.exe'
     run.report['backend'] = {'path': str(backend), 'sha256': hashlib.sha256(backend.read_bytes()).hexdigest(),
                              'source_build': str(source), 'provided': supplied is not None,
@@ -122,6 +123,21 @@ def frontend(backend=None):
     run = SuiteRun('frontend')
     try:
         executable, _ = prepare_backend(run, backend)
+        build = run.path / 'naming-source'
+        shutil.copytree(ROOT / '_opam-testing-theorems/sources/p4-spectec', build,
+                        ignore=shutil.ignore_patterns('_build', '.git', '_opam'))
+        naming = build / 'p4spec/naming_contract'
+        naming.mkdir(exist_ok=True)
+        for name in ['coq_ir', 'context', 'naming']:
+            source = ROOT / f'translator/src/{name}.ml'
+            if source.exists():
+                shutil.copy2(source, naming / source.name)
+        shutil.copy2(ROOT / 'translator/tests/frontend/naming_contract.ml', naming / 'naming_contract.ml')
+        (naming / 'dune').write_text('(executable (name naming_contract) '
+                                    '(libraries lang domain util diagnostic yojson unix))\n')
+        run.execute(['bash', ROOT / 'environment/env.sh', 'frontend', 'dune', 'exec',
+                     '--root', build, '-j', os.environ.get('JOBS', '1'),
+                     'p4spec/naming_contract/naming_contract.exe'], 'naming-contract.log')
         driver = load_module('frontend_translate_driver', ROOT / 'scripts/translate.py')
         run.execute(['python3', '-B', ROOT / 'translator/tests/frontend/test_driver.py'], 'driver-tests.log')
         run.execute(['python3', '-B', ROOT / 'translator/tests/frontend/run.py', '--backend', executable,
@@ -301,8 +317,8 @@ def all_suites(backend=None):
                 raise RuntimeError(f'{profile}: expected one declaration of {name}, found {modules}')
             return f'{namespace}.Generated.{modules[0]}.{name}'
         p4_call = declaration('p4', 'P4Spec',
-            'g_p4_dec_parameterListIR_x5f_of_x5f_callableTypeDefIR_after_call_1_at_3')
-        wasm_call = declaration('wasm', 'WasmSpec', 'g_wasm_dec_s_x5f_roll_execute')
+            'parameterListIR_of_callableTypeDefIR_path_3_after_call_1')
+        wasm_call = declaration('wasm', 'WasmSpec', 's_roll_eval')
         both = run.path / 'BothSpecifications.v'
         both.write_text('From P4Spec Require Import Spec.\nFrom WasmSpec Require Import Spec.\n'
                         f'Check {p4_call}.\nCheck {wasm_call}.\n')

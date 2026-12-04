@@ -9,3 +9,4 @@ extern dec $callback<T>(def $f(T) : T, T) : T
 dec $empty() : nat
 syntax uninhabited
 syntax uninhabitedPoly<T>
+dec $Mixed_case_() : nat

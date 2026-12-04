@@ -14,7 +14,7 @@ let typ ctx t = Data.type_of_al ctx ~parameters:(parameters ctx) t
 let unfold_type ctx original =
   let rec unfold seen = function
     | Named(name,arguments) as t when not(List.mem name seen) ->
-        (match Context.String_map.find_opt name ctx.Context.by_generated_name with
+        (match Context.String_map.find_opt name ctx.Context.types_by_generated_name with
         | Some {definition={it=Al.TypD(_,ps,{it=Il.PlainT rhs;_},_);_};_} ->
             let source_ps=List.map(fun p->p.it)ps in
             let body=Data.type_of_al ctx ~parameters:source_ps rhs in
@@ -261,7 +261,7 @@ and lower_iteration ctx scope result inner kind vars =
         | []->assert false in
       let row={name=fresh_name();typ=Product elements} in
       let body={result=inner_action.result;node=Match(var row,[Render.tuple(List.map Render.identifier pattern_names),with_locals inner_action])} in
-      let action={result;node=Traverse(row,zipped,body)} in
+      let action={result;node=Iteration(row,zipped,body)} in
       let first=List.hd collections in
       List.fold_right(fun x rest ->
         let condition=primitive Bool "N.eqb"[primitive Nat "(fun xs => N.of_nat (List.length xs))"[first];primitive Nat "(fun xs => N.of_nat (List.length xs))"[x]] in

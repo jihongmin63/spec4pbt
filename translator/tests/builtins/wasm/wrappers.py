@@ -17,7 +17,7 @@ def main():
     if not run.is_relative_to(state):raise ValueError('run must be target-local ignored evidence')
     run.mkdir(parents=True,exist_ok=True);build=run/'frontend';shutil.copytree(source,build)
     backend=build/'p4spec/al_to_coq';backend.mkdir(parents=True,exist_ok=True)
-    modules=['context','coq_ir','data','emit_data','casts','render','lower_expr','wasm_bindings']
+    modules=['naming','execution_api','context','coq_ir','data','emit_data','casts','render','lower_expr','wasm_bindings']
     for name in modules:shutil.copy2(ROOT/'translator/src'/(name+'.ml'),backend/(name+'.ml'))
     shutil.copy2(TESTS/'wrapper_main.ml',backend/'main.ml')
     (backend/'dune').write_text('(executable (name main) (modules main '+' '.join(modules)+') (libraries pass lang domain util diagnostic yojson unix))\n')
@@ -29,7 +29,7 @@ def main():
         if r.returncode:raise RuntimeError(f'{log}: exit {r.returncode}\n{r.stdout[-3500:]}')
     try:
         envcmd=['bash',ROOT/'environment/env.sh','frontend']
-        execute(envcmd+['dune','build','--root',build,'-j','2','p4spec/al_to_coq/main.exe'],'build.log')
+        execute(envcmd+['dune','build','--root',build,'-j',os.environ.get('JOBS','1'),'p4spec/al_to_coq/main.exe'],'build.log')
         gen=run/'generated';gen.mkdir();env=os.environ.copy();env['WASM_WRAPPER_OUTPUT']=str(gen)
         inputs=sorted((ROOT/'specification/wasm/source/spec').glob('*.watsup'))
         execute(envcmd+[build/'_build/default/p4spec/al_to_coq/main.exe']+inputs,'generation.log',env)

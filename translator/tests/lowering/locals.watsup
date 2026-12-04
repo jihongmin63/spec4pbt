@@ -1,0 +1,27 @@
+var n : nat
+var a : bool
+var b : bool
+syntax choice = | VALUE nat | EMPTY
+var c : choice
+
+dec $identity(nat) : nat
+def $identity(n) = n
+
+dec $from_list(nat*) : nat
+def $from_list(n :: n_tail*) = $(n_after + n)
+  -- if n_after = $identity(n)
+
+dec $from_option(nat?) : nat
+def $from_option(n) = $(n_after + n)
+  -- if n_after = $identity(n)
+
+dec $from_tuple((nat, nat)) : nat
+def $from_tuple((n_left, n_right)) = $(n_after + n_right)
+  -- if n_after = $identity(n_left)
+
+dec $from_variant(choice) : nat
+def $from_variant(VALUE n) = $(n_after + n)
+  -- if n_after = $identity(n)
+
+dec $lambda_scope(bool, bool) : bool
+def $lambda_scope(a, b) = a => b

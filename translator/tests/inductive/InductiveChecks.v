@@ -8,23 +8,23 @@ Open Scope string_scope.
 Open Scope N_scope.
 
 Lemma identity_direct n s o t :
-  g_fixture_rel_Identity_execute n s o t <-> o = Success n /\ t = s.
+  Identity_eval n s o t <-> o = Success n /\ t = s.
 Proof.
   split.
   - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
   - intros [-> ->]. direct_construct.
 Qed.
 
-Definition called_first : BranchId :=
-  {| branch_name := "Called/first/first";
-     branch_location := "@WORKSPACE@/translator/tests/inductive/simple.watsup:7.12-7.18" |}.
-Definition called_second : BranchId :=
-  {| branch_name := "Called/fallback/fallback";
-     branch_location := "@WORKSPACE@/translator/tests/inductive/simple.watsup:9.12-9.21" |}.
+Definition called_first : PathId :=
+  {| path_name := "Called/first/first";
+     path_location := "@WORKSPACE@/translator/tests/inductive/simple.watsup:7.12-7.18" |}.
+Definition called_second : PathId :=
+  {| path_name := "Called/fallback/fallback";
+     path_location := "@WORKSPACE@/translator/tests/inductive/simple.watsup:9.12-9.21" |}.
 
 (* Both normal rules succeed, including when their returned values are equal. *)
 Lemma called_direct n s o t :
-  g_fixture_rel_Called_execute n s o t <->
+  Called_eval n s o t <->
   o = Error (InternalErr (Nondeterminism called_first called_second)) /\ t = s.
 Proof.
   split.
@@ -33,7 +33,7 @@ Proof.
 Qed.
 
 Theorem overlapping_successes_exclude_success n value s t :
-  ~ g_fixture_rel_Called_execute n s (Success value) t.
+  ~ Called_eval n s (Success value) t.
 Proof.
   intro H. apply called_direct in H. destruct H as [H _]. discriminate H.
 Qed.
@@ -43,20 +43,20 @@ Definition division_error : ExecutionError :=
     (primitive_error (HostKind HostAssertion) "partial expression failed").
 
 Lemma error_direct s o t :
-  g_fixture_dec_error_execute s o t <-> o = Error division_error /\ t = s.
+  error_eval s o t <-> o = Error division_error /\ t = s.
 Proof.
   split.
   - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
   - intros [-> ->]. try unfold division_error. direct_construct.
 Qed.
 
-Theorem public_identity_uses_direct n : g_fixture_rel_Identity n n.
+Theorem public_identity_uses_direct n : Identity n n.
 Proof.
-  unfold g_fixture_rel_Identity. eexists. direct_construct.
+  unfold Identity. eexists. direct_construct.
 Qed.
 
 Lemma sink_direct s o t :
-  g_fixture_dec_sink_execute s o t <-> o = Unmatch /\ t = s.
+  sink_eval s o t <-> o = Unmatch /\ t = s.
 Proof.
   split.
   - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
@@ -64,7 +64,7 @@ Proof.
 Qed.
 
 Lemma fallback_direct s o t :
-  g_fixture_dec_fallback_execute s o t <-> o = Success 9 /\ t = s.
+  fallback_eval s o t <-> o = Success 9 /\ t = s.
 Proof.
   split.
   - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
@@ -72,7 +72,7 @@ Proof.
 Qed.
 
 Lemma wraperror_direct s o t :
-  g_fixture_dec_wraperror_execute s o t <-> o = Error division_error /\ t = s.
+  wraperror_eval s o t <-> o = Error division_error /\ t = s.
 Proof.
   split.
   - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
@@ -80,7 +80,7 @@ Proof.
 Qed.
 
 Lemma never_direct n s o t :
-  g_fixture_rel_Never_execute n s o t <-> o = Unmatch /\ t = s.
+  Never_eval n s o t <-> o = Unmatch /\ t = s.
 Proof.
   split.
   - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
@@ -88,7 +88,7 @@ Proof.
 Qed.
 
 Lemma negated_direct n s o t :
-  g_fixture_rel_Negated_execute n s o t <-> o = Success tt /\ t = s.
+  Negated_eval n s o t <-> o = Success tt /\ t = s.
 Proof.
   split.
   - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
@@ -97,7 +97,7 @@ Qed.
 
 (* An unbound external supplies no evidence for any outcome or final state. *)
 Lemma arbitrary_direct s o t :
-  g_fixture_dec_arbitrary_execute s o t <-> False.
+  arbitrary_eval s o t <-> False.
 Proof.
   split; [| contradiction].
   intro H. inversion H; subst;

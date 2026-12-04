@@ -65,11 +65,11 @@ let prefix ctx =
     " | WasmExecution.NumValue n => " ^ app(ctor ctx "numresult" "NumValue")[app "from_num"["n"]] ^ " end" in
   let types=["mag_to","fun (v : "^typename ctx "fmag"^") : WasmFloat.Magnitude => "^mag_to;
     "mag_from","fun (v : WasmFloat.Magnitude) : "^typename ctx "fmag"^" => "^mag_from;
-    "to32","fun (v : "^typename ctx "f32"^") : Outcome Z => "^to_float 32;
-    "to64","fun (v : "^typename ctx "f64"^") : Outcome Z => "^to_float 64;
+    "to32","fun (v : "^typename ctx "f32"^") : EvalResult Z => "^to_float 32;
+    "to64","fun (v : "^typename ctx "f64"^") : EvalResult Z => "^to_float 64;
     "from32","fun (v : Z) : "^typename ctx "f32"^" => "^from_float 32;
     "from64","fun (v : Z) : "^typename ctx "f64"^" => "^from_float 64;
-    "to_num","fun (v : "^typename ctx "num_"^") : Outcome WasmExecution.Num => "^to_num;
+    "to_num","fun (v : "^typename ctx "num_"^") : EvalResult WasmExecution.Num => "^to_num;
     "from_num","fun (v : WasmExecution.Num) : "^typename ctx "num_"^" => "^from_num;
     "from_result","fun (v : WasmExecution.NumResult) : "^typename ctx "numresult"^" => "^from_result;
     "to_vec","fun (v : "^typename ctx "vec_"^") : Z => "^matching ctx "vecop" "v" (fun _ xs->nat_z(one xs));

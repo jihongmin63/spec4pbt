@@ -13,7 +13,7 @@ Definition division_error : ExecutionError :=
     (primitive_error (HostKind HostAssertion) "partial expression failed").
 
 Lemma error_direct s o t :
-  g_fixture_dec_error_execute s o t <-> o = Error division_error /\ t = s.
+  error_eval s o t <-> o = Error division_error /\ t = s.
 Proof.
   split.
   - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
@@ -21,7 +21,7 @@ Proof.
 Qed.
 
 Lemma always_direct n s o t :
-  g_fixture_rel_Always_execute n s o t <-> o = Success tt /\ t = s.
+  Always_eval n s o t <-> o = Success tt /\ t = s.
 Proof.
   split.
   - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
@@ -30,7 +30,7 @@ Qed.
 
 (* A negated judgment that succeeds makes its rule unmatch. *)
 Theorem negated_success_unmatches n s o t :
-  g_fixture_rel_Refuted_execute n s o t <-> o = Unmatch /\ t = s.
+  Refuted_eval n s o t <-> o = Unmatch /\ t = s.
 Proof.
   split.
   - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
@@ -38,7 +38,7 @@ Proof.
 Qed.
 
 Lemma faulty_direct n s o t :
-  g_fixture_rel_Faulty_execute n s o t <-> o = Error division_error /\ t = s.
+  Faulty_eval n s o t <-> o = Error division_error /\ t = s.
 Proof.
   split.
   - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
@@ -47,7 +47,7 @@ Qed.
 
 (* An error inside a negated judgment propagates and blocks the later rule. *)
 Theorem negated_error_propagates n s o t :
-  g_fixture_rel_Shielded_execute n s o t <-> o = Error division_error /\ t = s.
+  Shielded_eval n s o t <-> o = Error division_error /\ t = s.
 Proof.
   split.
   - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
@@ -70,9 +70,9 @@ Proof.
 Qed.
 
 Lemma predecessor_cast n :
-  g_fixture_cast_0 (Z.sub (Z.of_N (N.succ n)) (Z.of_N 1)) = Some n.
+  cast_from_Z_to_N (Z.sub (Z.of_N (N.succ n)) (Z.of_N 1)) = Some n.
 Proof.
-  unfold g_fixture_cast_0.
+  unfold cast_from_Z_to_N.
   replace (Z.sub (Z.of_N (N.succ n)) (Z.of_N 1)) with (Z.of_N n) by (rewrite N2Z.inj_succ; lia).
   rewrite (proj2 (Z.leb_le 0 (Z.of_N n)) (N2Z.is_nonneg n)).
   now rewrite N2Z.id.
@@ -88,7 +88,7 @@ Proof. apply N.eqb_neq. apply N.succ_0_discr. Qed.
 Ltac successor_guards :=
   rewrite ?successor_nonzero in *;
   repeat match goal with
-  | H : context [g_fixture_cast_0 (Z.sub (Z.of_N (N.succ ?k)) (Z.of_N 1))] |- _ =>
+  | H : context [cast_from_Z_to_N (Z.sub (Z.of_N (N.succ ?k)) (Z.of_N 1))] |- _ =>
       rewrite (predecessor_cast k) in H
   end;
   repeat match goal with
@@ -100,9 +100,9 @@ Ltac successor_guards :=
 
 (* Mutually recursive calls alternate between the two functions. *)
 Theorem mutual_calls_alternate n :
-  (forall s o t, g_fixture_dec_left_execute n s o t <->
+  (forall s o t, left_eval n s o t <->
      o = Success (left_value n) /\ t = s) /\
-  (forall s o t, g_fixture_dec_right_execute n s o t <->
+  (forall s o t, right_eval n s o t <->
      o = Success (right_value n) /\ t = s).
 Proof.
   induction n as [|n [IHleft IHright]] using N.peano_ind.
@@ -113,56 +113,56 @@ Proof.
     all: try solve [intro H;
       repeat first [
         progress successor_guards
-        | match goal with H : g_fixture_dec_left_execute _ _ _ _ |- _ =>
+        | match goal with H : left_eval _ _ _ _ |- _ =>
             apply IHleft in H; destruct H as [E T]; subst end
-        | match goal with H : g_fixture_dec_right_execute _ _ _ _ |- _ =>
+        | match goal with H : right_eval _ _ _ _ |- _ =>
             apply IHright in H; destruct H as [E T]; subst end
         | invert_generated ];
       rewrite ?left_value_succ, ?right_value_succ; auto].
     all: intros [-> ->]; rewrite ?left_value_succ, ?right_value_succ.
-    all: assert (L : forall s, g_fixture_dec_left_execute n s (Success (left_value n)) s)
+    all: assert (L : forall s, left_eval n s (Success (left_value n)) s)
       by (intro; apply IHleft; auto).
-    all: assert (R : forall s, g_fixture_dec_right_execute n s (Success (right_value n)) s)
+    all: assert (R : forall s, right_eval n s (Success (right_value n)) s)
       by (intro; apply IHright; auto).
     all: eauto 14 using predecessor_cast with direct nocore.
 Qed.
 
 Lemma apply_source A B (reference : FunctionRef A B) input s o t :
-  R_apply A B reference input s o t ->
-  match reference in FunctionRef X Y return X -> State -> Outcome Y -> State -> Prop with
-  | Ref_g_fixture_dec_left => g_fixture_dec_left_execute
+  Apply A B reference input s o t ->
+  match reference in FunctionRef X Y return X -> FreshState -> EvalResult Y -> FreshState -> Prop with
+  | Ref_left => left_eval
   end input s o t.
 Proof. intro H. induction H. assumption. Qed.
 
 (* A function reference reaches the mutually recursive group. *)
 Theorem callback_reaches_mutual_group n s o t :
-  g_fixture_dec_through_x5f_left_execute n s o t <->
+  through_left_eval n s o t <->
   o = Success (left_value n) /\ t = s.
 Proof.
   destruct (mutual_calls_alternate n) as [Hleft _].
   split.
   - intro H. repeat first [
-      match goal with C : R_apply _ _ _ _ _ _ _ |- _ =>
+      match goal with C : Apply _ _ _ _ _ _ _ |- _ =>
         apply apply_source, Hleft in C; destruct C as [E T]; subst end
-      | invert_relation g_fixture_dec_through_x5f_left_execute
-      | invert_relation g_fixture_dec_through_x5f_left_scan
-      | invert_relation g_fixture_dec_through_x5f_left_branch
-      | invert_relation g_fixture_dec_through_x5f_left_after_call_1_at_1
-      | invert_relation g_fixture_dec_apply_x5f_nat_execute
-      | invert_relation g_fixture_dec_apply_x5f_nat_scan
-      | invert_relation g_fixture_dec_apply_x5f_nat_branch
-      | invert_relation g_fixture_dec_apply_x5f_nat_after_call_1_at_1 ]; auto.
-  - intros [-> ->]. assert (L : g_fixture_dec_left_execute n s (Success (left_value n)) s)
+      | invert_relation through_left_eval
+      | invert_relation through_left_scan
+      | invert_relation through_left_eval_path
+      | invert_relation through_left_path_1_after_call_1
+      | invert_relation apply_nat_eval
+      | invert_relation apply_nat_scan
+      | invert_relation apply_nat_eval_path
+      | invert_relation apply_nat_path_1_after_call_1 ]; auto.
+  - intros [-> ->]. assert (L : left_eval n s (Success (left_value n)) s)
       by (apply Hleft; auto). direct_construct.
 Qed.
 
-Example mutual_recursion : g_fixture_dec_left 2 10.
+Example mutual_recursion : left 2 10.
 Proof.
   exists {| next_fresh := 0 |}.
   apply (proj1 (mutual_calls_alternate 2)). split; reflexivity.
 Qed.
 
-Example callback_through_mutual_group : g_fixture_dec_through_x5f_left 1 20.
+Example callback_through_mutual_group : through_left 1 20.
 Proof.
   exists {| next_fresh := 0 |}.
   apply callback_reaches_mutual_group. split; reflexivity.

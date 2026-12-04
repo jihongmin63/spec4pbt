@@ -319,7 +319,7 @@ def main(argv=None):
         env = ['bash', str(ROOT / 'environment/env.sh'), 'frontend']
         run_command(env + ['ocamlc', '-version'], cwd=ROOT, log=run / 'frontend-version.log', manifest=manifest)
         manifest['versions'] = {'frontend_ocaml': (run / 'frontend-version.log').read_text().strip()}
-        run_command(env + ['dune', 'build', '--root', str(build), '-j', os.environ.get('JOBS', '2'), 'p4spec/al_to_coq/main.exe'], cwd=ROOT, log=run / 'build.log', manifest=manifest)
+        run_command(env + ['dune', 'build', '--root', str(build), '-j', os.environ.get('JOBS', '1'), 'p4spec/al_to_coq/main.exe'], cwd=ROOT, log=run / 'build.log', manifest=manifest)
         executable = build / '_build/default/p4spec/al_to_coq/main.exe'
         output = run / ('inventory' if args.inventory else 'spec')
         output.mkdir()

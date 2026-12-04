@@ -27,7 +27,7 @@ def compile_generated(driver, source, profile, run, report):
     namespace = "P4Spec" if profile == "p4" else "FixtureSpec"
     generated = direct_source(source)
     relations = re.findall(r"^(?:(?:Monomorphic )?Inductive|with) (\w+) :", generated, re.M)
-    constructors = re.findall(r"^\| (direct_case_\d+) :", generated, re.M)
+    constructors = re.findall(r"^\| ([A-Za-z_][A-Za-z0-9_']*_case_\d+) :", generated, re.M)
     automation = [
         "From Coq Require Import String.",
         "From ALCoq Require Import Execution.",
@@ -60,6 +60,44 @@ def copy_proof(original, destination):
 
 
 class DirectRelationTests(unittest.TestCase):
+    def test_case_names_identify_the_owning_relation(self):
+        state = ROOT / "_opam-testing-theorems/checks"
+        state.mkdir(parents=True, exist_ok=True)
+        run = Path(tempfile.mkdtemp(prefix="inductive-naming.", dir=state))
+        command = ["bash", str(ROOT / "environment/env.sh"), "frontend",
+                   os.environ["INDUCTIVE_BACKEND"], "--profile", "fixture",
+                   "--input", str(SOURCE), "--output", str(run / "spec"),
+                   "--manifest", str(run / "manifest.json")]
+        result = subprocess.run(command, text=True, capture_output=True)
+        (run / "translation.log").write_text(result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        generated = direct_source(run / "spec")
+        self.assertIn("Identity_eval :", generated)
+        owner = None
+        count = 0
+        for line in generated.splitlines():
+            head = re.match(r"^(?:(?:Monomorphic )?Inductive|with) (\w+) :", line)
+            if head:
+                owner = head[1]
+            case = re.match(r"^\| (\w+) :", line)
+            if case:
+                self.assertRegex(case[1], "^" + re.escape(owner) + r"_case_\d+$")
+                count += 1
+        self.assertGreater(count, 0)
+
+    def test_local_variables_are_readable(self):
+        state = ROOT / "_opam-testing-theorems/checks"
+        state.mkdir(parents=True, exist_ok=True)
+        run = Path(tempfile.mkdtemp(prefix="local-names.", dir=state))
+        result = subprocess.run(["bash", str(ROOT / "environment/env.sh"), "frontend",
+            os.environ["INDUCTIVE_BACKEND"], "--profile", "fixture", "--input", str(SOURCE),
+            "--output", str(run / "spec"), "--manifest", str(run / "manifest.json")],
+            text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        generated = direct_source(run / "spec")
+        self.assertNotRegex(generated, r"\bv_[0-9a-f]+\b")
+        self.assertIn("input_0", generated)
+
     def test_traverse_emits_recursive_relation(self):
         state = ROOT / "_opam-testing-theorems/checks"
         state.mkdir(parents=True, exist_ok=True)
@@ -71,7 +109,7 @@ class DirectRelationTests(unittest.TestCase):
         result = subprocess.run(command, cwd=run, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         generated = direct_source(run / "spec")
-        self.assertIn("g_fixture_dec_each_traverse_1_at_1", generated)
+        self.assertIn("each_path_1_iteration_1", generated)
         self.assertNotIn("Eval ", generated)
         spec = importlib.util.spec_from_file_location("translate_driver_traverse", ROOT / "scripts/translate.py")
         driver = importlib.util.module_from_spec(spec)
@@ -103,25 +141,25 @@ class DirectRelationTests(unittest.TestCase):
         result = subprocess.run(command, cwd=run, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         generated = direct_source(source)
-        self.assertIn("g_fixture_rel_Identity_execute :", generated)
-        self.assertIn("g_fixture_rel_Called_execute", generated)
-        self.assertIn("g_fixture_rel_Called_after_call_1_at_1", generated)
-        self.assertIn("g_fixture_rel_Called_after_call_1_at_1 : N -> Outcome (N)", generated)
-        self.assertIn("g_fixture_rel_Called_scan", generated)
-        self.assertIn("g_fixture_dec_error_execute", generated)
-        self.assertIn("g_fixture_dec_sink_execute", generated)
-        self.assertIn("g_fixture_dec_fallback_after_call_1_at_1", generated)
-        self.assertIn("g_fixture_dec_wraperror_after_call_1_at_1", generated)
-        self.assertIn("g_fixture_rel_Negated_after_call_1_at_1", generated)
-        self.assertIn("g_fixture_dec_arbitrary_execute", generated)
+        self.assertIn("Identity_eval :", generated)
+        self.assertIn("Called_eval", generated)
+        self.assertIn("Called_path_1_after_call_1", generated)
+        self.assertIn("Called_path_1_after_call_1 : N -> EvalResult (N)", generated)
+        self.assertIn("Called_scan", generated)
+        self.assertIn("error_eval", generated)
+        self.assertIn("sink_eval", generated)
+        self.assertIn("fallback_path_1_after_call_1", generated)
+        self.assertIn("wraperror_path_1_after_call_1", generated)
+        self.assertIn("Negated_path_1_after_call_1", generated)
+        self.assertIn("arbitrary_eval", generated)
         self.assertNotIn("Eval ", generated)
         self.assertIn("InductiveRelations", (source / "Spec.v").read_text())
         self.assertNotIn("Eval ", (source / "Generated/Relations_0000.v").read_text())
         call_rule = next(line for line in generated.splitlines()
-                         if "g_fixture_rel_Called_branch" in line
-                         and "g_fixture_rel_Identity_execute" in line)
-        self.assertEqual(call_rule.count("g_fixture_rel_Identity_execute"), 1)
-        self.assertEqual(call_rule.count("g_fixture_rel_Called_after_call_1_at_1"), 1)
+                         if "Called_eval_path" in line
+                         and "Identity_eval" in line)
+        self.assertEqual(call_rule.count("Identity_eval"), 1)
+        self.assertEqual(call_rule.count("Called_path_1_after_call_1"), 1)
         manifest = json.loads((run / "manifest.json").read_text())
         self.assertEqual(manifest["status"], "coq-generated")
         spec = importlib.util.spec_from_file_location("translate_driver", ROOT / "scripts/translate.py")
@@ -155,9 +193,9 @@ class DirectRelationTests(unittest.TestCase):
         result = subprocess.run(command, cwd=run, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         generated = direct_source(source)
-        self.assertIn("with g_fixture_dec_right_execute", generated)
-        self.assertIn("g_fixture_rel_Refuted_after_call_1_at_1", generated)
-        self.assertIn("g_fixture_rel_Shielded_scan", generated)
+        self.assertIn("with right_eval", generated)
+        self.assertIn("Refuted_path_1_after_call_1", generated)
+        self.assertIn("Shielded_scan", generated)
         self.assertNotIn("Eval ", generated)
         spec = importlib.util.spec_from_file_location("translate_driver_control", ROOT / "scripts/translate.py")
         driver = importlib.util.module_from_spec(spec)
@@ -186,7 +224,7 @@ class DirectRelationTests(unittest.TestCase):
         result = subprocess.run(command, cwd=run, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         generated = direct_source(source)
-        self.assertIn("g_p4_rel_Paths_scan", generated)
+        self.assertIn("Paths_scan", generated)
         spec = importlib.util.spec_from_file_location("translate_driver_fresh", ROOT / "scripts/translate.py")
         driver = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(driver)
@@ -225,8 +263,8 @@ class DirectRelationTests(unittest.TestCase):
         result = subprocess.run(command, cwd=run, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         generated = direct_source(source)
-        self.assertIn("g_p4_dec_max_x5f_nat_execute", generated)
-        self.assertIn("g_p4_dec_text_x5f_to_x5f_int_execute", generated)
+        self.assertIn("max_nat_eval", generated)
+        self.assertIn("text_to_int_eval", generated)
         self.assertNotIn("Eval ", generated)
         spec = importlib.util.spec_from_file_location("translate_driver_builtin", ROOT / "scripts/translate.py")
         driver = importlib.util.module_from_spec(spec)
@@ -255,8 +293,8 @@ class DirectRelationTests(unittest.TestCase):
         result = subprocess.run(command, cwd=run, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         generated = direct_source(source)
-        self.assertIn("Inductive R_apply", generated)
-        self.assertIn("g_fixture_dec_poly_x5f_identity_execute", generated)
+        self.assertIn("Inductive Apply", generated)
+        self.assertIn("poly_identity_eval", generated)
         self.assertNotIn("Eval ", generated)
         spec = importlib.util.spec_from_file_location("translate_driver_higher", ROOT / "scripts/translate.py")
         driver = importlib.util.module_from_spec(spec)
@@ -329,4 +367,4 @@ class DirectRelationTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(argv=[__import__("sys").argv[0]])
+    unittest.main()

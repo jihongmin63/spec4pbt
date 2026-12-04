@@ -130,7 +130,7 @@ Definition unary (width : Z) (op : string) (x : Z) :=
       then q + (if remainder =? 0 then 0 else 1) else q in
   of_ratio width sign rounded 1.
 Definition of_int (width value : Z) := of_ratio width (value <? 0) (Z.abs value) 1.
-Definition to_int (src dst : Z) (sign saturated : bool) (bits : Z) : Outcome Z :=
+Definition to_int (src dst : Z) (sign saturated : bool) (bits : Z) : EvalResult Z :=
   let modulus := pow2 dst in
   let lower := if sign then -pow2 (dst-1) else 0 in
   let upper := if sign then pow2 (dst-1)-1 else modulus-1 in
@@ -163,7 +163,7 @@ Definition encode_magnitude (width : Z) (mag : Magnitude) : Z :=
   match mag with
   | Norm m e => (e+bias width) * pow2 (mantissa width) + Z.of_N m
   | Subnorm m => Z.of_N m | Inf => infinity width | Nan m => infinity width + Z.of_N m end.
-Definition encode (width : Z) (sign : bool) (mag : Magnitude) : Outcome Z :=
+Definition encode (width : Z) (sign : bool) (mag : Magnitude) : EvalResult Z :=
   let bits := signed_bits width sign (encode_magnitude width mag) in checked (valid_word width bits) bits.
 Definition decode (width bits : Z) : bool * Magnitude :=
   let frac := bits mod pow2 (mantissa width) in
@@ -171,10 +171,10 @@ Definition decode (width bits : Z) : bool * Magnitude :=
   let mag := if exp =? 0 then Subnorm (Z.to_N frac) else
     if exp =? pow2 (exponent width)-1 then if frac =? 0 then Inf else Nan (Z.to_N frac)
     else Norm (Z.to_N frac) (exp-bias width) in (negative width bits,mag).
-Definition of_bytes (width : Z) (bytes : list N) : Outcome Z :=
+Definition of_bytes (width : Z) (bytes : list N) : EvalResult Z :=
   checked (valid_bytes bytes) (wrap width (decode_bytes bytes)).
-Definition checked_binary (width : Z) (op : string) (x y : Z) : Outcome Z :=
+Definition checked_binary (width : Z) (op : string) (x y : Z) : EvalResult Z :=
   checked (valid_word width x && valid_word width y) (binary width op x y).
-Definition checked_compare (width : Z) (op : string) (x y : Z) : Outcome N :=
+Definition checked_compare (width : Z) (op : string) (x y : Z) : EvalResult N :=
   checked (valid_word width x && valid_word width y) (bool_nat (compare width op x y)).
 End WasmFloat.

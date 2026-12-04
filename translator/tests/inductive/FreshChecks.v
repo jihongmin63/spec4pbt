@@ -8,10 +8,10 @@ Open Scope string_scope.
 
 Open Scope N_scope.
 
-Definition state n : State := {| next_fresh := n |}.
+Definition state n : FreshState := {| next_fresh := n |}.
 
 Lemma fresh_builtin_direct s o t :
-  g_p4_dec_fresh_x5f_typeId_execute s o t <->
+  fresh_typeId_eval s o t <->
   o = Success (String.append "FRESH__" (print_nat (next_fresh s))) /\
   t = state (S (next_fresh s)).
 Proof.
@@ -21,16 +21,16 @@ Proof.
 Qed.
 
 Theorem failed_clause_consumes_fresh n s :
-  g_p4_rel_Paths_execute n (state s)
+  Paths_eval n (state s)
     (Success (String.append "FRESH__" (print_nat (S s))))
     (state (S (S s))).
 Proof.
   unfold state. direct_construct.
 Qed.
 
-Theorem public_paths_uses_direct n : g_p4_rel_Paths n "FRESH__1".
+Theorem public_paths_uses_direct n : Paths n "FRESH__1".
 Proof.
-  unfold g_p4_rel_Paths.
+  unfold Paths.
   exists (state 2).
   exact (failed_clause_consumes_fresh n 0).
 Qed.

@@ -47,12 +47,12 @@ and action_node =
   | Negate of action
   | Match of expression * (string * action) list
   | Local of binding * expression * action
-  | Traverse of binding * expression * action
+  | Iteration of binding * expression * action
   | Primitive_action of string * expression list
 
 type selection_policy = Deterministic | First_success
-type branch = { branch_id : string; branch_location : Util.Source.region; branch_action : action }
-type selection = { policy : selection_policy; branches : branch list; otherwise : branch option }
+type execution_path = { path_id : string; path_location : Util.Source.region; path_action : action }
+type selection = { policy : selection_policy; paths : execution_path list; otherwise : execution_path option }
 type body = { call_name : string; parameters : binding list; result : typ; action : action; selection : selection option }
 type constructor = { constructor_name : string; fields : typ list }
 type data_declaration =

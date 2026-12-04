@@ -82,8 +82,7 @@ let prepare spec pre =
   end;
   spec @ !added, {pre;inputs;variables= !variables;calls= !calls}
 
-let coq_var exp = "w_" ^ String.concat "" (List.init (String.length (variable exp))
-  (fun i -> Printf.sprintf "%02x" (Char.code (variable exp).[i])))
+let coq_var exp = Render.local_name (variable exp)
 
 let wire_type ctx typ =
   let typ = Data.unfold_alias ctx typ in
@@ -136,7 +135,7 @@ let to_json ctx plan =
     "coq_type",`String(Emit_data.render_type(Lower_expr.typ ctx (Data.unfold_alias ctx (exp.note $ exp.at))))] in
   let call (c : call) =
     let d=Option.get(Context.find ctx ~namespace:"rel" c.name) in
-    `Assoc["name",`String c.name;"relation",`String(d.generated_name ^ "_execute");
+    `Assoc["name",`String c.name;"relation",`String(Execution_api.eval_name d.generated_name);
       "inputs",`List(List.map(fun e->`String(coq_var e))c.inputs);
       "outputs",`List(List.map(fun e->`String(coq_var e))c.outputs);
       "temporary",`Bool c.temporary;"source",`String(string_of_region c.source_at)] in

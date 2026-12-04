@@ -8,7 +8,7 @@ From FixtureSpec Require Import DirectAutomation.
    comparison quantifies over every input, outcome and initial/final state. *)
 Open Scope N_scope.
 
-Inductive before_normalization : N -> State -> Outcome N -> State -> Prop :=
+Inductive before_normalization : N -> FreshState -> EvalResult N -> FreshState -> Prop :=
 | before_success : forall n s,
     equal_value nat_ops n 7 = true ->
     before_normalization n s (Success (N.succ n)) s
@@ -17,7 +17,7 @@ Inductive before_normalization : N -> State -> Outcome N -> State -> Prop :=
     before_normalization n s Unmatch s.
 
 Theorem computation_normalization_equivalent n s o t :
-  g_fixture_rel_Pre_execute n s o t <-> before_normalization n s o t.
+  Pre_eval n s o t <-> before_normalization n s o t.
 Proof.
   split.
   - intro H. repeat invert_generated; [apply before_unmatch | apply before_success]; assumption.

@@ -30,6 +30,7 @@ type t = {
   declarations : declaration list;
   by_key : declaration String_map.t;
   by_generated_name : declaration String_map.t;
+  types_by_generated_name : declaration String_map.t;
   variable_metadata : declaration list;
   constructs : (string * int) list;
 }
@@ -37,17 +38,9 @@ type t = {
 let key namespace name = namespace ^ ":" ^ name
 let find t ~namespace name = String_map.find_opt (key namespace name) t.by_key
 
-(* Namespace prefixes and byte escaping make the mapping deterministic and
-   injective, including Coq keywords and source identifiers containing '_'. *)
-let generated_name (profile : Coq_ir.profile) namespace name =
-  let encode value =
-    let b = Buffer.create (String.length value) in
-    String.iter (fun c -> match c with
-      | 'a'..'z' | 'A'..'Z' | '0'..'9' -> Buffer.add_char b c
-      | _ -> Buffer.add_string b (Printf.sprintf "_x%02x_" (Char.code c))) value;
-    Buffer.contents b
-  in
-  "g_" ^ encode profile.Coq_ir.name ^ "_" ^ namespace ^ "_" ^ encode name
+(* Profile isolation is provided by the Coq module namespace. *)
+let generated_name (_profile : Coq_ir.profile) namespace name =
+  if namespace = "type" then Naming.type_name name else Naming.identifier name
 
 let function_signature tparams params result =
   let argument_types = List.map (fun p -> match p.it with
@@ -217,7 +210,10 @@ let build ~(profile : Coq_ir.profile) spec =
     d) spec in
   if !diagnostics <> [] then Error (List.rev !diagnostics)
   else Ok { profile; spec; declarations; by_key = !by_key;
-    by_generated_name = List.fold_left (fun acc d -> String_map.add d.generated_name d acc) String_map.empty declarations;
+    by_generated_name = List.fold_left (fun acc d ->
+      if Option.is_some d.signature then String_map.add d.generated_name d acc else acc) String_map.empty declarations;
+    types_by_generated_name = List.fold_left (fun acc d ->
+      if d.namespace = "type" then String_map.add d.generated_name d acc else acc) String_map.empty declarations;
     variable_metadata = List.filter (fun d -> d.namespace = "var") declarations;
     constructs = construct_inventory spec }
 

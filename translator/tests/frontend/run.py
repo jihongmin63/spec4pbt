@@ -18,6 +18,10 @@ def check(backend, run_dir):
     (run_dir / 'inventory-manifest.json').write_text((run_dir / 'manifest.json').read_text())
     inventory = json.loads((run_dir / 'inventory.json').read_text())
     decls = {d['source_name']: d for d in inventory['declarations']}
+    for name in ['Noncontiguous', 'Conditional', 'SingleTuple', 'callback', 'empty', 'Mixed_case_']:
+        assert decls[name]['generated_name'] == name, decls[name]
+    assert decls["a'"]['generated_name'] == "a'"
+    assert decls['a_x27_']['generated_name'] == 'a_x27_'
     assert decls['Noncontiguous']['signature']['input_positions'] == [0, 2]
     assert decls['Noncontiguous']['signature']['output_positions'] == [1, 3]
     assert decls['Conditional']['signature']['output_shape'] == 'unit-no-outputs'

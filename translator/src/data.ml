@@ -7,7 +7,7 @@ module S = Set.Make(String)
 exception Unsupported of diagnostic
 let () = Printexc.register_printer (function Unsupported d -> Some (d.stage ^ " [" ^ d.construct ^ "]: " ^ d.reason) | _ -> None)
 let fail at construct reason = raise (Unsupported {stage="data"; location=at; construct; reason})
-let parameter_name ctx name = Context.generated_name ctx.Context.profile "param" name
+let parameter_name _ctx name = Naming.identifier name
 let type_name ctx name = match Context.find ctx ~namespace:"type" name with
   | Some d -> d.generated_name
   | None -> fail no_region "VarT" ("unknown type " ^ name)
@@ -26,10 +26,11 @@ let constructor_name ctx name mixop =
   let rec ordinal i=function
     |[]->fail no_region "CaseE" ("unknown constructor in "^name)
     |(t,_,_)::cs->if mixop_key(fst(Domain.Mixfix.split t.it))=key then i else ordinal(i+1)cs in
-  Context.generated_name ctx.Context.profile "case" (name ^ ":" ^ string_of_int(ordinal 0 cases))
-let record_constructor ctx name = Context.generated_name ctx.Context.profile "record" name
-let extern_constructor ctx name = Context.generated_name ctx.Context.profile "extern" name
-let field_name ctx name atom = Context.generated_name ctx.Context.profile "field" (name ^ ":" ^ atom_key atom)
+  Naming.variant_name (type_name ctx name)
+    (List.map (fun (t,_,_) -> fst (Domain.Mixfix.split t.it)) cases) (ordinal 0 cases)
+let record_constructor ctx name = Naming.record_constructor (type_name ctx name)
+let extern_constructor ctx name = Naming.extern_constructor (type_name ctx name)
+let field_name ctx name atom = Naming.field_name (type_name ctx name) (Domain.Atom.string_of_atom atom.it)
 let definition ctx name = match Context.find ctx ~namespace:"type" name with Some d -> d.definition | None -> fail no_region "VarT" ("unknown type " ^ name)
 let fields ctx name = match (definition ctx name).it with Al.TypD (_,_,{it=Il.StructT fs;_},_) -> fs | _ -> []
 let constructor_fields ctx name mixop = match (definition ctx name).it with

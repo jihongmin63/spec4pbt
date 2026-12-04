@@ -3,11 +3,11 @@ Import ListNotations.
 Set Implicit Arguments.
 Set Universe Polymorphism.
 
-Record State := { next_fresh : nat }.
-Record BranchId := { branch_name : string; branch_location : string }.
+Record FreshState := { next_fresh : nat }.
+Record PathId := { path_name : string; path_location : string }.
 Inductive InternalCause :=
 | InternalFailure : string -> string -> InternalCause
-| Nondeterminism : BranchId -> BranchId -> InternalCause.
+| Nondeterminism : PathId -> PathId -> InternalCause.
 Inductive PublicFailure := Abort : string -> string -> PublicFailure | PublicUnmatch.
 Inductive HostErrorKind := HostConversion | HostInvalidArgument | HostAssertion | HostTypeError | HostFailure | NumericTrap | BuiltinException.
 Record HostCause := { host_kind : HostErrorKind; host_location : string; host_detail : string }.
@@ -29,15 +29,15 @@ Definition error_at (location : string) (e : ExecutionError) : ExecutionError :=
  | HostRaised h => HostRaised {| host_kind := host_kind h; host_location := location; host_detail := host_detail h |}
  | other => other
  end.
-(* The Testing Theorems tactic cannot reify a universe-polymorphic Outcome
-   premise: it emits an undeclared universe for even a concrete Outcome nat.
-   Outcome has no need for universe polymorphism; keep the rest of this runtime
+(* The Testing Theorems tactic cannot reify a universe-polymorphic EvalResult
+   premise: it emits an undeclared universe for even a concrete EvalResult nat.
+   EvalResult has no need for universe polymorphism; keep the rest of this runtime
    polymorphic for builtin Action results. *)
 Unset Universe Polymorphism.
-Inductive Outcome (A : Type) :=
-| Success : A -> Outcome A
-| Unmatch : Outcome A
-| Error : ExecutionError -> Outcome A.
+Inductive EvalResult (A : Type) :=
+| Success : A -> EvalResult A
+| Unmatch : EvalResult A
+| Error : ExecutionError -> EvalResult A.
 Arguments Success {A} _.
 Arguments Unmatch {A}.
 Arguments Error {A} _.
@@ -50,7 +50,7 @@ Inductive PublicResult (A : Type) :=
 Arguments PublicPass {A} _.
 Arguments PublicFail {A} _.
 Arguments PublicHost {A} _.
-Definition observe_api {A} (o : Outcome A) : PublicResult A :=
+Definition observe_api {A} (o : EvalResult A) : PublicResult A :=
  match o with
  | Success v => PublicPass v | Unmatch => PublicFail PublicUnmatch
  | Error (InternalErr _) => PublicFail PublicUnmatch
@@ -64,7 +64,7 @@ Inductive ExternalEvent (A : Type) :=
 Arguments ExternalReturned {A} _.
 Arguments ExternalThrown {A} _.
 Arguments ExternalHost {A} _.
-Definition import_external {A} (e : ExternalEvent A) : Outcome A :=
+Definition import_external {A} (e : ExternalEvent A) : EvalResult A :=
  match e with
  | ExternalReturned (PublicPass v) => Success v
  | ExternalReturned (PublicFail PublicUnmatch) => Unmatch
@@ -102,4 +102,4 @@ Arguments Negate {Call A} _.
 (* An unbound external has no evidence. Logs and arbitrary chosen values cannot
    construct an execution. Concrete bindings provide checked model premises. *)
 Inductive UnboundExternal (I O : Type) (name : string) (input : I) :
-  State -> ExternalEvent O -> State -> Prop := .
+  FreshState -> ExternalEvent O -> FreshState -> Prop := .

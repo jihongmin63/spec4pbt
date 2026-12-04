@@ -18,6 +18,9 @@ let () =
   Casts.reset();
   let count=ref 0 and cases=ref [] in
   let register kind source target= incr count;let head=Casts.request ctx ~source ~target in
+    let helpers = List.length !Casts.requests in
+    assert (Casts.request ctx ~source ~target = head);
+    assert (List.length !Casts.requests = helpers);
     cases := `Assoc["kind",`String kind;"source",`String(Al.Print.string_of_typ source);"target",`String(Al.Print.string_of_typ target);"helper",`String head]::!cases in
   if profile="fixture" then (
     List.iter(fun(a,b)->register "fixture" a b)

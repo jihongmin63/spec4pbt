@@ -58,7 +58,7 @@ and collect ctx scope kind variables values action (next:scope -> action) : acti
   let item={name=E.fresh_name();typ=item_type} in
   let inner=action scope (E.var item)(fun scope -> return_values(List.map(fun key->E.find_variable scope no_region key)keys)) in
   let gathered = match kind with
-    | Il.List -> {result=List inner.result;node=Traverse(item,values,inner)}
+    | Il.List -> {result=List inner.result;node=Iteration(item,values,inner)}
     | Il.Opt -> let name=Render.identifier item.name in
         {result=Option inner.result;node=Match(values,["None",E.ret(E.lit(Option inner.result)"None");
            "Some "^name,E.using inner(fun v->E.ret(E.primitive(Option v.typ)"Some"[v]))])} in
@@ -102,7 +102,7 @@ and prem ctx scope p (next:scope -> action) : action =
           E.using invoke(fun _->next scope))
   | Il.IterPr(premise,(kind,bound,binding)) ->
       (* Build subcontexts from the original outer scope, then collect only the
-         new binding variables. Traverse threads fresh in source order. *)
+         new binding variables. Iteration threads fresh in source order. *)
       let keys=List.map(fun(id,_,dims)->E.source_var_key(id,dims))bound in
       let collections=List.map(fun(id,_,dims)->E.find_variable scope p.at(E.source_var_key(id,dims@[kind])))bound in
       if collections=[] then fail p.at "IterPr" "iteration extent has no bound variable";
@@ -154,23 +154,23 @@ let lower ctx = try
       let rule_path (_,patterns,common) (_,premises,outputs) =
         assign_many ctx [] patterns values(fun scope->prems ctx scope(common@premises)(fun scope->
           E.using_all(List.map(E.lower_exn ctx scope)outputs)return_values)) in
-      let branch id at action = {branch_id=id;branch_location=at;branch_action=action} in
+      let make_path id at action = {path_id=id;path_location=at;path_action=action} in
       let action,selection=match d.definition.it with
         | Al.ExternRelD _ | Al.ExternDecD _ -> {result;node=Choose result},None
         | Al.FuncDecD(_,_,_,_,clauses,otherwise,_) ->
-            let branches=List.mapi(fun i c->branch (d.source_name ^ ":" ^ string_of_int i) c.at (function_clause c))clauses in
-            let otherwise=Option.map(fun c->branch(d.source_name ^ ":-1")c.at(function_clause c))otherwise in
-            {result;node=Alternatives []},Some{policy=Deterministic;branches;otherwise}
+            let paths=List.mapi(fun i c->make_path (d.source_name ^ ":" ^ string_of_int i) c.at (function_clause c))clauses in
+            let otherwise=Option.map(fun c->make_path(d.source_name ^ ":-1")c.at(function_clause c))otherwise in
+            {result;node=Alternatives []},Some{policy=Deterministic;paths;otherwise}
         | Al.RelD(_,_,_,groups,otherwise,_) ->
-            let branches=List.concat_map(fun group->let gid,matching,paths=group.it in
-              List.map(fun ((pid,_,_) as path)->branch (d.source_name ^ "/" ^ gid.it ^ "/" ^ pid.it) pid.at (rule_path matching path))paths)groups in
+            let paths=List.concat_map(fun group->let gid,matching,paths=group.it in
+              List.map(fun ((pid,_,_) as path)->make_path (d.source_name ^ "/" ^ gid.it ^ "/" ^ pid.it) pid.at (rule_path matching path))paths)groups in
             let otherwise=Option.map(fun g->let gid,matching,((pid,_,_) as path)=g.it in
-              branch(d.source_name ^ "/" ^ gid.it ^ "/" ^ pid.it)pid.at(rule_path matching path))otherwise in
-            {result;node=Alternatives []},Some{policy=Deterministic;branches;otherwise}
+              make_path(d.source_name ^ "/" ^ gid.it ^ "/" ^ pid.it)pid.at(rule_path matching path))otherwise in
+            {result;node=Alternatives []},Some{policy=Deterministic;paths;otherwise}
         | Al.TableDecD(_,_,_,rows,_) ->
-            let branches=List.mapi(fun i row->let _,args,output,ps=row.it in
-              branch(d.source_name ^ ":row:" ^ string_of_int i)row.at(function_clause((args,output,ps)$row.at)))rows in
-            {result;node=Alternatives []},Some{policy=First_success;branches;otherwise=None}
+            let paths=List.mapi(fun i row->let _,args,output,ps=row.it in
+              make_path(d.source_name ^ ":row:" ^ string_of_int i)row.at(function_clause((args,output,ps)$row.at)))rows in
+            {result;node=Alternatives []},Some{policy=First_success;paths;otherwise=None}
         | Al.BuiltinDecD _ -> Builtins.lower_exn ctx d parameters,None
         | _->assert false in
       Some{call_name=d.generated_name;parameters;result;action;selection})ctx.Context.declarations in

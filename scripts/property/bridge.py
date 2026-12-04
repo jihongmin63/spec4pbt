@@ -2,6 +2,7 @@
 from pathlib import Path
 import hashlib
 import shutil
+import os
 import subprocess
 import fcntl
 
@@ -32,7 +33,8 @@ def build_bridge():
 
 
 def _build_bridge():
-    sources = sorted(BRIDGE.glob('*.ml'))
+    sources = sorted(BRIDGE.glob('*.ml')) + [
+        ROOT / 'translator/src/coq_ir.ml', ROOT / 'translator/src/naming.ml']
     source_hash = pinned_source_digest()
     digest = hashlib.sha256(b''.join(p.read_bytes() for p in sources) +
                             source_hash.encode()).hexdigest()[:16]
@@ -52,7 +54,7 @@ def _build_bridge():
     (destination / 'dune').write_text(
         '(executable (name main) (libraries p4spectec yojson))\n')
     command = ['bash', str(ROOT / 'environment/env.sh'), 'frontend',
-               'dune', 'build', '--root', str(copied), '-j', '2',
+               'dune', 'build', '--root', str(copied), '-j', os.environ.get('JOBS', '1'),
                'p4spec/property_bridge/main.exe']
     result = subprocess.run(command, capture_output=True, text=True, timeout=240)
     (build / 'build.log').write_text(result.stdout + result.stderr)

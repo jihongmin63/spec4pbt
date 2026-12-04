@@ -11,8 +11,8 @@ let namespace ctx =
       "CandidateV" ^ String.sub name 11 (String.length name - 11) ^ "Spec"
   | _ -> "FixtureSpec"
 let type_parameters ctx (signature:Context.signature) = List.map(fun p->Data.parameter_name ctx p.Util.Source.it)signature.type_parameters
-let param_binders ps = String.concat " " (List.map(fun p->par(p^" : Type"))ps @ List.map(fun p->par("ops_"^p^" : ValueOps "^p))ps)
-let parameter_values ps = ps @ List.map(fun p->"ops_"^p)ps
+let param_binders ps = String.concat " " (List.map(fun p->par(p^" : Type"))ps @ List.map(fun p->par(p ^ "_ops"^" : ValueOps "^p))ps)
+let parameter_values ps = ps @ List.map(fun p->p ^ "_ops")ps
 let result_type ctx (signature:Context.signature) =
   match List.map(Lower_expr.typ ctx)signature.output_types with []->Unit|[t]->t|ts->Product ts
 let signature_inputs ctx (signature:Context.signature) = List.map(fun p->Lower_expr.typ ctx(List.nth signature.argument_types p))signature.input_positions
@@ -64,7 +64,7 @@ let render_relations ctx =
     let args=if d.namespace="rel"then arguments else arguments@outputs in
     let values=parameter_values ps@List.map(fun(b:binding)->identifier b.name)args in
     let public=apply d.generated_name values in
-    let execution = apply (d.generated_name ^ "_execute")
+    let execution = apply (Execution_api.eval_name d.generated_name)
       (parameter_values ps @ List.map(fun(b:binding)->identifier b.name)inputs @
        ["{| next_fresh := 0 |}"; "Success " ^ par out; "final"]) in
     let definition="Definition " ^ d.generated_name ^ " " ^ param_binders ps ^ " " ^ String.concat " " (List.map binding args) ^ " : Prop :=\n" ^
@@ -108,7 +108,7 @@ let write ?(normalize_computations = false) ~out_dir ctx ~data ~bodies = try
       (header ctx [] ^ "From " ^ namespace ctx ^ ".Generated Require Export " ^
        String.concat " " !previous ^ ".\n")) direct;
   write_file(Filename.concat out_dir "replay-metadata.json") (Yojson.Safe.pretty_to_string !Inductive_emit.replay_metadata);
-  write_file(Filename.concat generated "Relations_0000.v")(render_relations ctx);
+  write_file(Filename.concat generated "Relations_0000.v")(Render.finish (render_relations ctx));
   write_file(Filename.concat out_dir "Spec.v")("From " ^ namespace ctx ^ ".Generated Require Export Types_0000 References Calls Relations_0000 InductiveRelations.\n");
   Ok()
 with Data.Unsupported d->Error[d]

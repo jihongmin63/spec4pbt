@@ -1,0 +1,21 @@
+(* Names are observable Coq API; expectations do not use the naming helper. *)
+let () =
+  List.iter (fun profile ->
+    List.iter (fun (source, expected) ->
+      let actual = Context.generated_name {Coq_ir.name=profile} "dec" source in
+      if actual <> expected then failwith (source ^ ": " ^ actual ^ " <> " ^ expected))
+      ["Mixed_case_", "Mixed_case_"; "a'", "a'"; "a_x27_", "a_x27_";
+       "match", "coq_match"; "Type", "coq_Type"; "a-b", "a_x2d_b";
+       "9start", "coq_9start"; "_", "coq__"])
+    ["p4"; "wasm"; "candidate_v001"];
+  print_endline "callable identifier contracts passed"
+
+let () =
+  let open Coq_ir in
+  List.iter (fun (typ, expected) -> assert (Naming.type_token typ = expected))
+    [List (Option Nat), "list_option_N_end_end";
+     Option (List Nat), "option_list_N_end_end";
+     Product [Nat; Int], "product_N_and_Z_end";
+     Named ("type_box", [Nat]), "type_box_of_N_end";
+     Named ("type_box", [Int]), "type_box_of_Z_end"];
+  print_endline "structural type token contracts passed"

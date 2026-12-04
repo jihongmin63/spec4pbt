@@ -28,7 +28,7 @@ class CandidateNamespaceTests(unittest.TestCase):
                                        dir=ROOT / '_opam-testing-theorems/checks'))
         cls.backend, _ = translate.prepare_backend(PINNED, cls.run_dir)
         cls.invoke(['frontend', 'dune', 'build', '--root', str(cls.backend),
-                    '-j', '2', 'p4spec/al_to_coq/main.exe'], 'build', timeout=240)
+                    '-j', os.environ.get('JOBS', '1'), 'p4spec/al_to_coq/main.exe'], 'build', timeout=240)
         cls.executable = cls.backend / '_build/default/p4spec/al_to_coq/main.exe'
         cls.bridge = build_bridge()
 

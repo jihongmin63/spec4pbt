@@ -6,6 +6,7 @@ import importlib.util
 import json
 import shutil
 import subprocess
+import os
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -44,7 +45,7 @@ let bigint_of_value value = value |> Value.Get.num |> Num.to_int
     (harness / 'native_bytes.ml').write_text(header + functions)
     (harness / 'dune').write_text('(executable (name native_slices) (libraries pass lang domain util runtime interface interp_al builtin))\n')
     command = ['bash', str(ROOT / 'environment/env.sh'), 'frontend', 'dune', 'exec',
-               '--root', str(source), '-j', '2', 'p4spec/slice_probe/native_slices.exe', '--',
+               '--root', str(source), '-j', os.environ.get('JOBS', '1'), 'p4spec/slice_probe/native_slices.exe', '--',
                str(TESTS / 'native_slices.watsup')]
     result = subprocess.run(command, cwd=source, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     (run / 'native.log').write_text(result.stdout)
