@@ -3,15 +3,16 @@ open Util.Source
 open Lang
 let par s = "(" ^ s ^ ")"
 let apply f xs = if xs=[] then f else par (String.concat " " (f::List.map par xs))
-let rec render_type = function
+let rec render_type_with qualify = function
   | Unit -> "unit" | Bool -> "bool" | Nat -> "N" | Int -> "Z" | Text -> "string"
   | Type_parameter n -> n
-  | Named(n,ts) -> apply n (List.map render_type ts)
-  | Product [] -> "unit" | Product [t] -> render_type t
-  | Product (t::ts) -> List.fold_left(fun left right->par(left ^ " * " ^ render_type right) ^ "%type") (render_type t) ts
-  | List t -> apply "list" [render_type t] | Option t -> apply "option" [render_type t]
-  | Function_ref {parameters=[];inputs;output} -> apply "FunctionRef" [render_type (Product inputs);render_type output]
+  | Named(n,ts) -> apply (qualify n) (List.map (render_type_with qualify) ts)
+  | Product [] -> "unit" | Product [t] -> render_type_with qualify t
+  | Product (t::ts) -> List.fold_left(fun left right->par(left ^ " * " ^ render_type_with qualify right) ^ "%type") (render_type_with qualify t) ts
+  | List t -> apply "list" [render_type_with qualify t] | Option t -> apply "option" [render_type_with qualify t]
+  | Function_ref {parameters=[];inputs;output} -> apply "FunctionRef" [render_type_with qualify (Product inputs);render_type_with qualify output]
   | Function_ref _ -> failwith "polymorphic Function_ref requires named reference schema"
+let render_type = render_type_with Fun.id
 let ops_name n = n ^ "_ops"
 let equal_name n = n ^ "_equal"
 let compare_name n = n ^ "_compare"
@@ -378,4 +379,4 @@ let render ctx modules =
       line("Definition "^ops_name n^" "^params ps^" "^capabilities ps^" : ValueOps "^par(instantiated n ps)^" := "^ops_expr t^".");
       List.iter(fun(op,suffix)->line("Definition "^n^suffix^" "^params ps^" "^capabilities ps^" := "^apply op [apply (ops_name n) (ps @ List.map(fun p->p ^ "_ops")ps)]^"."))["equal_value","_equal";"compare_value","_compare";"print_value","_print";"unparse_value","_unparse"]|_->())aliases;
     line "")modules;
-  Buffer.contents b
+  Naming.finish_parameters (Buffer.contents b)

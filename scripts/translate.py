@@ -118,7 +118,10 @@ def verify_generation(source, backend_manifest, profile_name):
     declarations = inventory['declarations']
     if len(declarations) != inventory['declaration_count']:
         raise ValueError('declaration count differs from inventory')
-    names = [d['generated_name'] for d in declarations]
+    # Types and callable wrappers are emitted in separate Coq modules.
+    # Source variables are consumed metadata and allocate no global binding.
+    names = [('type' if d['namespace'] == 'type' else 'callable', d['generated_name'])
+             for d in declarations if d['namespace'] != 'var']
     if len(names) != len(set(names)):
         raise ValueError('duplicate generated declaration')
     counts = {'generated-type': 0, 'generated-body': 0, 'consumed-metadata': 0}

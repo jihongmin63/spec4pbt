@@ -705,8 +705,8 @@ let render ?(normalize_computations = false) ctx bodies =
     List.iter compiler_body bodies;
     replay_metadata := `Assoc [
       "relations", `List(List.map(fun rel->`Assoc[
-        "name",`String rel.name; "parameters",`List(List.map(fun s->`String s)rel.parameters);
-        "constructors",`List(List.map(fun s->`String s)rel.constructors)]) !all);
+        "name",`String rel.name; "parameters",`List(List.map(fun s->`String(Naming.parameter_spelling s))rel.parameters);
+        "constructors",`List(List.map(fun s->`String(Naming.finish_parameters s))rel.constructors)]) !all);
       "branches", `List(List.concat_map(fun(body:body)->match body.selection with None->[]|Some selection->
         List.mapi(fun index b->`Assoc["call",`String body.call_name;"id",`String b.path_id;
           "helper",`String(Execution_api.path_id_name body.call_name (index + 1));

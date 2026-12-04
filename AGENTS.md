@@ -25,7 +25,7 @@ pinned by source-context archive hash in environment/env.sh. Do not substitute
 stock QuickChick 2.2.0. Frontend tools use a separate OCaml 5.1.1 switch via
 `bash environment/env.sh frontend`. OPAMROOT and both switches must remain under
 the target worktree's _opam-testing-theorems/. Do not modify global opam state or
-shell profiles. Default JOBS is 2.
+shell profiles. Default JOBS is 1.
 
 Generator soundness/completeness proofs are outside this experiment's scope.
 The property workflow derives Input generators with the pinned QuickChick tactic;

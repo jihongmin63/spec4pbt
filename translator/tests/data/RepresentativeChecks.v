@@ -102,3 +102,18 @@ Print Assumptions record_load_children.
 Print Assumptions variant_load_match.
 Print Assumptions variant_load_mismatch.
 Print Assumptions alias_is_definitionally_N.
+
+Example lowercase_parameter_load :
+ type_lowerBox_load_ITEM N (@type_lowerBox_make N 7 [8]) = 7.
+Proof. reflexivity. Qed.
+Example lowercase_parameter_ops :
+ type_lowerBox_equal N nat_ops (@type_lowerBox_make N 7 [8])
+   (@type_lowerBox_make N 7 [8]) = true.
+Proof. reflexivity. Qed.
+Example parameter_capability_scope :
+ type_lowerPair_equal N bool nat_ops bool_ops
+   (@type_lowerPair_LOWER N bool 7 true) (@type_lowerPair_LOWER N bool 7 true) = true.
+Proof. reflexivity. Qed.
+Print Assumptions lowercase_parameter_load.
+Print Assumptions lowercase_parameter_ops.
+Print Assumptions parameter_capability_scope.

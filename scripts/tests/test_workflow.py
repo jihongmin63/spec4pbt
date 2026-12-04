@@ -62,7 +62,7 @@ Qed.
             assumptions('Axioms:\nRandomQC.RandomSeed : Type\nunrecognized grouped assumptions : Type\n')
 
     def test_tactic_extracts_from_actual_translated_relation(self):
-        """Catch Outcome universe errors in the fork's tactic on emitted AL code."""
+        """Catch EvalResult universe errors in the fork's tactic on emitted AL code."""
         driver_spec = importlib.util.spec_from_file_location('translate_for_property_test',
                                                               ROOT / 'scripts/translate.py')
         driver = importlib.util.module_from_spec(driver_spec)

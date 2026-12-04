@@ -7,6 +7,12 @@ var c : choice
 dec $identity(nat) : nat
 def $identity(n) = n
 
+dec $type_choice(choice) : choice
+def $type_choice(c) = c
+
+dec $SProp(nat) : nat
+def $SProp(n) = n
+
 dec $from_list(nat*) : nat
 def $from_list(n :: n_tail*) = $(n_after + n)
   -- if n_after = $identity(n)
@@ -25,3 +31,6 @@ def $from_variant(VALUE n) = $(n_after + n)
 
 dec $lambda_scope(bool, bool) : bool
 def $lambda_scope(a, b) = a => b
+
+dec $typed_identity<x>(x) : x
+def $typed_identity<x>(x) = x

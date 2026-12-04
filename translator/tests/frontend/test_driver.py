@@ -97,6 +97,16 @@ class GenerationPublicationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'duplicate generated declaration'):
             self.driver.verify_generation(self.source, self.manifest, 'p4')
 
+    def test_type_and_callable_bindings_use_distinct_modules(self):
+        self.inventory['declarations'][-2]['generated_name'] = self.inventory['declarations'][0]['generated_name']
+        self.write_inventory()
+        self.driver.verify_generation(self.source, self.manifest, 'p4')
+
+    def test_consumed_variables_do_not_allocate_declarations(self):
+        self.inventory['declarations'][-1]['generated_name'] = self.inventory['declarations'][0]['generated_name']
+        self.write_inventory()
+        self.driver.verify_generation(self.source, self.manifest, 'p4')
+
     def test_unfinished_declaration_rejected(self):
         self.inventory['declarations'][0]['disposition'] = 'indexed-pending-lowering'
         self.write_inventory()

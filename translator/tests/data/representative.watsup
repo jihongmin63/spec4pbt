@@ -27,3 +27,6 @@ syntax polyTree<T>
 syntax polyTree<T> = | PTLEAF T | PTNODE polyTree<T>*
 syntax nestedPoly
 syntax nestedPoly = | DONE | STEP bag<duo<nat,nestedPoly>> | TREE polyTree<nestedPoly>
+
+syntax lowerBox<x> = { ITEM x, MORE x* }
+syntax lowerPair<x,y> = | LOWER x y | LOWER_EMPTY

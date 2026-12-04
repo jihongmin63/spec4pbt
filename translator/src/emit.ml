@@ -55,6 +55,9 @@ let render_calls ctx =
   line "Arguments ApplyReference {A B} _ _.";
   Buffer.contents b
 let render_relations ctx =
+  (* A public callable may share a spelling with a type in Types_0000. *)
+  let binding (b : binding) = par (identifier b.name ^ " : " ^
+    Emit_data.render_type_with (fun name -> "Types_0000." ^ name) b.typ) in
   header ctx ["Types_0000";"References";"Calls";"InductiveRelations"] ^ String.concat "\n"(List.map(fun(d:Context.declaration)->
     let s=Option.get d.signature in let ps=type_parameters ctx s in
     let arguments=List.mapi(fun i typ->{name="#public"^string_of_int i;typ=Lower_expr.typ ctx typ})s.argument_types in
@@ -77,7 +80,7 @@ let render_relations ctx =
       " : " ^ apply external_name values ^ " -> " ^ public ^ ".\nProof. exact (fun evidence => evidence). Qed.\n"
     else definition)(declarations ctx))
 let rec mkdir path = if not(Sys.file_exists path)then(mkdir(Filename.dirname path);Unix.mkdir path 0o755)
-let write_file path text = let file=open_out path in Fun.protect ~finally:(fun()->close_out file)(fun()->output_string file text)
+let write_file path text = let file=open_out path in Fun.protect ~finally:(fun()->close_out file)(fun()->output_string file (Naming.finish_parameters text))
 exception Direct_unsupported of Coq_ir.diagnostic list
 let write ?(normalize_computations = false) ~out_dir ctx ~data ~bodies = try
   let direct = match Inductive_emit.render ~normalize_computations ctx bodies with

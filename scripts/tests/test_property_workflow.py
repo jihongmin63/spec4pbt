@@ -31,6 +31,12 @@ class FixedOriginalTests(unittest.TestCase):
             shutil.copytree(ROOT / 'specification/property_replay_demo',
                             root / 'specification/property_replay_demo',
                             ignore=shutil.ignore_patterns('candidates'))
+            # Hash-protection tests need a published Coq file, including in a
+            # fresh checkout where ignored demo publications do not exist.
+            generated = root / 'specification/property_replay_demo/Generated'
+            generated.mkdir(exist_ok=True)
+            (generated / 'InductiveRelations_0000.v').write_text(
+                'Definition publication_marker : Prop := True.\n')
             bridge = root / 'scripts/property/native'
             bridge.mkdir(parents=True)
             tool = root / 'scripts/property/tool.py'

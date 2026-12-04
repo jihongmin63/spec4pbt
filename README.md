@@ -73,7 +73,7 @@ bash environment/env.sh check
 
 The wrapper keeps OPAMROOT, both switches, build files, and logs under this
 checkout's `_opam-testing-theorems/`. It initializes its own opam root; no global
-switch selection is needed. `JOBS=2` is the default build parallelism. Use the
+switch selection is needed. `JOBS=1` is the default build parallelism. Use the
 same wrapper for interactive Coq and individual files:
 
 ```sh
@@ -250,16 +250,38 @@ python3 -B scripts/translate.py --profile wasm --check --no-publish
 bash environment/env.sh check
 
 # After property infrastructure changes; accepts module/class/test prefixes.
-python3 -B scripts/tests/parallel.py
+python3 -B scripts/tests/parallel.py -j 1
 
-# After translator changes:
+# Individual translator suites can run sequentially during measurements.
+python3 -B translator/tests/check.py --suite frontend
+
+# This starts 11 jobs internally; run only with sufficient CPU/memory headroom.
 python3 -B translator/tests/check.py --suite all
 ```
 
 The translator compiles ignored copies before publishing generated `.v` files.
 It emits direct `Generated/InductiveRelations_*.v` execution relations, exported
-through `Spec.v`. Public `*_execute` predicates carry inputs, initial `State`,
-`Outcome`, and final `State`; `Action` is the result type of builtin functions.
+through `Spec.v`. Public source names are preserved. Each callable has one
+`R_eval` relation carrying inputs, remaining paths, saved success, initial
+`FreshState`, `EvalResult`, and final `FreshState`. Calls begin with
+`R_eval inputs (R_paths tt) None initial result final`; `R` remains the public
+wrapper, with `R_eval_path` and iteration helpers retaining individual steps.
+`Action` is the result type of builtin functions.
+
+Generated data uses `type_T`, source-spelled variants such as `type_T_K`,
+`type_T_make`, and `type_T_load_FIELD`. Variant helpers end in `_load` and
+`_variant_rank`; casts use `cast_from_..._to_...`. Callable references use
+`Ref_f` and `Call_f`. Local binders retain readable source names. Coq keywords
+and invalid identifier characters are escaped deterministically.
+
+New `PropertyPlan.json` publications use `execution_api_version: 2`. Property
+predicates bind each initial path list through `R_paths tt = paths`, then call
+`R_eval` with `paths` and `None`; these controls are not property inputs.
+Create a new publication for the new contract and preserve fixed old snapshots.
+The pinned QuickChick fork fails on some generator derivations over the new
+path-equality and recursive eval premises. Those engine integration checks
+remain incomplete; a closed predicate equivalence proof does not imply
+successful generator derivation.
 
 Relations and ordinary functions follow `det=true`: keep the first successful
 value, scan remaining branches, and report a second success as nondeterminism

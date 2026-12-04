@@ -7,7 +7,7 @@ module S = Set.Make(String)
 exception Unsupported of diagnostic
 let () = Printexc.register_printer (function Unsupported d -> Some (d.stage ^ " [" ^ d.construct ^ "]: " ^ d.reason) | _ -> None)
 let fail at construct reason = raise (Unsupported {stage="data"; location=at; construct; reason})
-let parameter_name _ctx name = Naming.identifier name
+let parameter_name _ctx name = Naming.parameter name
 let type_name ctx name = match Context.find ctx ~namespace:"type" name with
   | Some d -> d.generated_name
   | None -> fail no_region "VarT" ("unknown type " ^ name)
