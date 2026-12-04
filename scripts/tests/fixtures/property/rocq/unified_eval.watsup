@@ -1,0 +1,26 @@
+syntax token = | STOP | STEP token
+syntax typeId = text
+var x : token
+var n : nat
+var first : text
+var second : text
+builtin dec $fresh_typeId() : typeId
+
+relation Fresh: FRESH token text hint(input %0)
+rule Fresh/main: FRESH x first
+  -- if first = $fresh_typeId()
+
+relation Walk: token nat hint(input %0)
+rule Walk/stop: STOP 0
+rule Walk/step: (STEP x) $(n + 1)
+  -- Walk: x n
+
+relation Pre: token text text nat hint(input %0)
+rule Pre/main: x first second n
+  -- Fresh: FRESH x first
+  -- Fresh: FRESH x second
+  -- Walk: x n
+
+relation Goal: token text text nat hint(input %0 %1 %2 %3)
+rule Goal/main: x "FRESH__0" "FRESH__1" n
+  -- Walk: x n

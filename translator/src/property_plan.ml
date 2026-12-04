@@ -130,16 +130,29 @@ let type_schema ctx roots =
   in List.iter visit roots; `Assoc !found
 
 let to_json ctx plan =
+  let controls = List.concat (List.mapi (fun index _ ->
+    ["property_state_" ^ string_of_int index; "property_paths_" ^ string_of_int index]) plan.calls) in
+  let globals = List.concat_map (fun (d : Context.declaration) ->
+    if d.namespace = "var" then [] else
+    [d.generated_name; Execution_api.eval_name d.generated_name;
+     Execution_api.paths_name d.generated_name]) ctx.Context.declarations in
+  let reserved = controls @ globals @
+    ["N"; "Z"; "string"; "bool"; "list"; "PathId"; "FreshState"; "EvalResult";
+     "Success"; "None"; "Some"; "tt"; "predicate"; "mkInput"] in
+  let names = Naming.scoped_names ~reserved
+    (List.map (fun exp -> variable exp, coq_var exp) plan.variables) in
+  let coq_var exp = List.assoc (variable exp) names in
   let field exp = `Assoc["name",`String(variable exp);"coq_name",`String(coq_var exp);
     "type",`String(wire_type ctx (exp.note $ exp.at));
     "coq_type",`String(Emit_data.render_type(Lower_expr.typ ctx (Data.unfold_alias ctx (exp.note $ exp.at))))] in
   let call (c : call) =
     let d=Option.get(Context.find ctx ~namespace:"rel" c.name) in
     `Assoc["name",`String c.name;"relation",`String(Execution_api.eval_name d.generated_name);
+      "initial_paths",`String(Execution_api.paths_name d.generated_name ^ " tt");
       "inputs",`List(List.map(fun e->`String(coq_var e))c.inputs);
       "outputs",`List(List.map(fun e->`String(coq_var e))c.outputs);
       "temporary",`Bool c.temporary;"source",`String(string_of_region c.source_at)] in
-  `Assoc["precondition",`String plan.pre;"namespace",`String(Emit.namespace ctx);
+  `Assoc["execution_api_version",`Int 2; "precondition",`String plan.pre;"namespace",`String(Emit.namespace ctx);
     "inputs",`List(List.map field plan.inputs);"variables",`List(List.map field plan.variables);
     "calls",`List(List.map call plan.calls);
     "type_schema",type_schema ctx (List.map(fun e->e.note $ e.at) plan.variables)]

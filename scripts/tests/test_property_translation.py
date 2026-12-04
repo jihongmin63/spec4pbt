@@ -8,6 +8,7 @@ import unittest
 
 from scripts import check
 from scripts.property import rocq
+from scripts.property.prepare import initial_candidate
 from scripts.property.compiler import compile_spec, compile_debug
 from scripts.property.debug import debug
 from scripts.property.generation import load_samples
@@ -21,25 +22,10 @@ import run as runner
 class PropertyTranslationTests(unittest.TestCase):
     def derive(self, directory, source, config, publication, *, size=4):
         prop = directory / 'property'
-        candidate = prop / 'candidates/v001'
-        candidate.mkdir(parents=True)
+        prop.mkdir(parents=True)
         original = rocq.render_original(source, config, publication=publication)
         (prop / 'Original.v').write_text(original)
-        declaration = original[original.index('Inductive predicate'):]
-        declaration = declaration.split('From Coq Require Import String Ascii Bool ZArith DecimalString.')[0]
-        namespace = rocq.publication_plan(publication)['namespace']
-        (candidate / 'Candidate.v').write_text(
-            'Require Import Property.Original.\n'
-            'From Coq Require Import String ZArith.\n'
-            'From ALCoq Require Import Execution.\n'
-            f'From {namespace}.Generated Require Import Types_0000 InductiveRelations.\n' + declaration)
-        (candidate / 'Equivalence.v').write_text('''Require Import Property.Original Property.candidates.v001.Candidate.
-Theorem equivalent : forall x : Original.Input,
-  Original.predicate x <-> Candidate.predicate x.
-Proof.
-  intro x; split; intro H; destruct H; econstructor; eassumption.
-Qed.
-''')
+        initial_candidate(prop, original, rocq.publication_plan(publication)['namespace'])
         session = check.Session(prop, selected='v001', fixture_root=publication, timeout=120)
         try:
             runner.execute(session, 'v001', 6, size, 0)
@@ -55,6 +41,75 @@ Qed.
                                model.inputs, model.type_schema)
         self.assertTrue(any(sample is not None for sample in samples))
         return model, samples
+
+    def unified_fixture(self):
+        directory = Path(tempfile.mkdtemp(prefix='property-unified-eval-',
+                                         dir=ROOT / '_opam-testing-theorems/checks'))
+        source = FIXTURES / 'unified_eval.watsup'
+        config = directory / 'Property.toml'
+        config.write_text('precondition = "Pre"\ngoal = "Goal"\n')
+        publication = rocq.translate_property(source, config, directory / 'spec', profile='p4')
+        plan = rocq.publication_plan(publication)
+        self.assertEqual(plan['execution_api_version'], 2)
+        self.assertEqual([c['relation'] for c in plan['calls']], ['Fresh_eval', 'Fresh_eval', 'Walk_eval'])
+        self.assertEqual([c['initial_paths'] for c in plan['calls']],
+                         ['Fresh_paths tt', 'Fresh_paths tt', 'Walk_paths tt'])
+        return directory, source, config, publication
+
+    def test_unified_eval_derives_with_fixed_initial_paths(self):
+        directory, source, config, publication = self.unified_fixture()
+        model, samples = self.derive(directory, source, config, publication)
+        for sample in samples:
+            if sample is not None:
+                result = debug(compile_debug(model), sample)
+                self.assertEqual(result.status, 'passed')
+                self.assertEqual(result.trace['fresh_id'], 2)
+
+    def test_unified_predicate_is_equivalent_to_source_eval(self):
+        directory, source, config, publication = self.unified_fixture()
+        (directory / 'Original.v').write_text(rocq.render_original(source, config, publication=publication))
+        manifest = json.loads((publication / 'PassEvidence.json').read_text())
+        compiled = json.loads((publication / manifest['evidence_dir'] / 'Compilation.json').read_text())
+        generated = ''.join(p.read_text() for p in sorted(
+            (Path(compiled['spec']) / 'Generated').glob('InductiveRelations_*.v')))
+        import re
+        constructors = re.findall(r"^\| ([A-Za-z_][A-Za-z0-9_']*_case_\d+) :", generated, re.M)
+        proof = '''From Coq Require Import NArith String List.
+From ALCoq Require Import Execution.
+From P4Spec.Generated Require Import InductiveRelations.
+Require Import Original.
+Create HintDb source_eval.
+#[local] Hint Extern 0 (_ = _) => reflexivity : source_eval.
+#[local] Hint Resolve CONSTRUCTORS Original.precondition : source_eval.
+#[local] Hint Extern 1 => progress (unfold Pre_paths in *) : source_eval.
+Ltac head T := lazymatch T with | ?F ?X => head F | _ => T end.
+Ltac invert R := match goal with H : ?T |- _ =>
+ let h := head T in constr_eq h R; inversion H; clear H; subst end.
+Theorem source_equivalent x :
+ Original.predicate (Original.mkInput x) <->
+ exists first second n final,
+ Pre_eval x (Pre_paths tt) None {| next_fresh := 0 |}
+  (Success (first, second, n)) final.
+Proof.
+ split.
+ - intro H. inversion H; subst. do 4 eexists. eauto 30 with source_eval nocore.
+ - intros (first & second & n & final & H).
+   repeat first [invert Pre_eval | invert Pre_eval_path |
+     invert Pre_path_1_after_call_1 | invert Pre_path_1_after_call_2 |
+     invert Pre_path_1_after_call_3].
+   all: eauto 30 with source_eval nocore.
+Qed.
+Print Assumptions source_equivalent.
+'''.replace('CONSTRUCTORS', ' '.join(constructors))
+        (directory / 'Equivalence.v').write_text(proof)
+        for file in ['Original.v', 'Equivalence.v']:
+            result = subprocess.run(['bash', str(ROOT / 'environment/env.sh'), 'coqc', '-q',
+                '-Q', compiled['support'], 'ALCoq', '-Q', compiled['spec'], 'P4Spec', file],
+                cwd=directory, capture_output=True, text=True, timeout=120)
+            (directory / (file + '.log')).write_text(result.stdout + result.stderr)
+            self.assertEqual(result.returncode, 0, str(directory) + '\n' + result.stdout + result.stderr)
+        self.assertIn('Closed under the global context', result.stdout)
+        self.assertNotIn('Axioms:', result.stdout)
 
     def test_multi_field_adt_input_is_derived_extracted_and_executed(self):
         directory = Path(tempfile.mkdtemp(dir=ROOT / '_opam-testing-theorems/checks',
@@ -141,13 +196,18 @@ rule Goal/main: |- x
         self.assertGreaterEqual(sum(c['temporary'] for c in plan['calls']), 3)
         original = rocq.render_original(FIXTURES / 'temporary.watsup', config,
                                          publication=publication)
-        self.assertNotIn('g_p4_rel_Goal_execute', original)
-        self.assertIn('g_p4_rel_Step_execute', original)
-        self.assertNotIn('Inductive g_p4_rel_Step_execute', original)
+        self.assertNotIn('Goal_eval', original)
+        self.assertIn('Step_eval', original)
+        self.assertNotIn('Inductive Step_eval', original)
         compiled = json.loads((publication / json.loads((publication / 'PassEvidence.json').read_text())['evidence_dir'] / 'Compilation.json').read_text())
         # A closed concrete witness checks both the temporary AL rules and
         # the state carried through their successive fresh calls.
         (directory / 'Original.v').write_text(original)
+        import re
+        generated = ''.join(p.read_text() for p in sorted(
+            (Path(compiled['spec']) / 'Generated').glob('InductiveRelations_*.v')))
+        constructors = re.findall(r"^\| ([A-Za-z_][A-Za-z0-9_']*_case_\d+) :", generated, re.M)
+        paths = re.findall(r"^Definition ([A-Za-z_][A-Za-z0-9_']*_paths) ", generated, re.M)
         (directory / 'Check.v').write_text('''
 From Coq Require Import String NArith.
 From ALCoq Require Import Execution Values.
@@ -155,27 +215,37 @@ From P4Spec.Generated Require Import InductiveRelations.
 Require Import Original.
 Open Scope string_scope.
 Open Scope N_scope.
+Create HintDb temporary_eval.
+#[local] Hint Resolve CONSTRUCTORS Original.precondition : temporary_eval.
+#[local] Hint Extern 0 (_ = _) => reflexivity : temporary_eval.
+#[local] Hint Extern 1 => progress (unfold PATHS in *) : temporary_eval.
 Example generated_pre : predicate (mkInput 0).
-Proof. econstructor; repeat econstructor. Qed.
+Proof. eauto 40 with temporary_eval nocore. Qed.
 Example source_pre : exists final,
-  g_p4_rel_Pre_execute 0 {| next_fresh := 0 |}
+  Pre_eval 0 (Pre_paths tt) None {| next_fresh := 0 |}
 (Success (3, "FRESH__0", "FRESH__1")) final.
-Proof. eexists; repeat econstructor. Qed.
+Proof. eexists; eauto 40 with temporary_eval nocore. Qed.
 Theorem source_equivalent : forall x,
   predicate (mkInput x) <-> exists z a b final,
-  g_p4_rel_Pre_execute x {| next_fresh := 0 |} (Success (z,a,b)) final.
-Proof. intro x; split; intro H; repeat econstructor. Qed.
+  Pre_eval x (Pre_paths tt) None {| next_fresh := 0 |} (Success (z,a,b)) final.
+Proof.
+ intro x; split; intro H.
+ - do 4 eexists. eauto 40 with temporary_eval nocore.
+ - eauto 40 with temporary_eval nocore.
+Qed.
 Print Assumptions source_equivalent.
 Print Assumptions generated_pre.
 Print Assumptions source_pre.
-''')
+'''.replace('CONSTRUCTORS', ' '.join(constructors)).replace('PATHS', ', '.join(paths)))
         for file in ('Original.v', 'Check.v'):
             result = subprocess.run(
                 ['bash', str(ROOT / 'environment/env.sh'), 'coqc', '-q',
                  '-Q', compiled['support'], 'ALCoq',
                  '-Q', compiled['spec'], 'P4Spec', file], cwd=directory,
                 capture_output=True, text=True, timeout=120)
+            (directory / (file + '.log')).write_text(result.stdout + result.stderr)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.count('Closed under the global context'), 3)
         # False Goal remains outside generator conditions.
         model, samples = self.derive(directory, FIXTURES / 'temporary.watsup', config, publication)
         for sample in samples:

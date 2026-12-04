@@ -58,3 +58,16 @@ let rec type_token = function
       "function_" ^ String.concat "_" parameters ^ "_from_" ^ tokens inputs ^
       "_to_" ^ type_token output ^ "_end"
 and tokens ts = String.concat "_and_" (List.map type_token ts)
+
+(* Only binders in one scope are allocated. Global declaration names retain
+   their deterministic source-derived spelling. *)
+let scoped_names ~reserved bindings =
+  let used = Hashtbl.create 64 in
+  List.iter (fun name -> Hashtbl.replace used name ()) reserved;
+  List.map (fun (identity, base) ->
+    let rec available index =
+      let name = if index = 0 then base else base ^ "_" ^ string_of_int index in
+      if Hashtbl.mem used name then available (index + 1) else name in
+    let name = available 0 in
+    Hashtbl.add used name ();
+    identity, name) bindings

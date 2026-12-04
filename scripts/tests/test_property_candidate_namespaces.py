@@ -54,7 +54,7 @@ Definition Input := N.
 Definition encode_input (x : Input) : string := show x.
 Inductive predicate : Input -> Prop := | any : forall (x : N), predicate x.
 ''')
-        self.candidate('v001', 'Property.Original')
+        self.candidate('v001', 'Property.Original', helper=True)
         self.candidate('v002', 'Property.candidates.v001.Candidate', helper=True)
         self.candidate('v003', 'Property.candidates.v002.Candidate', helper=True)
 
@@ -85,26 +85,28 @@ Inductive predicate : Input -> Prop := | any : forall (x : N), predicate x.
     def candidate(self, version, previous, helper=False):
         path = self.prop / 'candidates' / version
         path.mkdir(parents=True)
-        imports = f'From Coq Require Import NArith.\nRequire Import Property.Original {previous}.\n'
+        imports = f'From Coq Require Import NArith List.\nRequire Import Property.Original {previous}.\n'
         if helper:
             namespace = f'Candidate{version.capitalize()}Spec'
             profile = f'candidate_{version}'
             source = path / 'Helper.watsup'
-            source.write_text('var n : nat\nrelation Helper: nat nat hint(input %0)\n'
+            source.write_text('syntax token = | EMPTY | TAG nat\nvar n : nat\nrelation Helper: nat nat hint(input %0)\n'
                               'rule Helper/main: n n\n')
             destination = self.spec / 'candidates' / version
             self.publish(source, destination, profile, namespace)
             imports += (f'From {namespace}.Generated Require Import InductiveRelations_0000.\n'
                         'From ALCoq Require Import Execution.\n')
             predicate = f'''Inductive predicate : Original.Input -> Prop :=
-| step : forall (x y : N) (final : State),
+| step : forall (x y : N) (final : FreshState) (paths : list PathId),
     {previous}.predicate x ->
-    g_candidate_x5f_{version}_rel_Helper_execute x {{| next_fresh := 0 |}} (Success y) final ->
+    Helper_paths tt = paths ->
+    Helper_eval x paths None {{| next_fresh := 0 |}} (Success y) final ->
     predicate x.
 '''
             proof = f'''Proof.
   intro x; split; intro H.
-  - eapply Property.candidates.{version}.Candidate.step; [exact H | constructor].
+  - eapply Property.candidates.{version}.Candidate.step; [exact H | reflexivity |].
+    unfold Helper_paths. econstructor 5; [econstructor; reflexivity | constructor].
   - inversion H; subst; assumption.
 Qed.
 '''
@@ -119,10 +121,36 @@ Qed.
             f'  Property.candidates.{version}.Candidate.predicate x.\n' + proof)
 
     def test_multiple_helper_namespaces_keep_separate_pass_evidence(self):
+        source = self.prop / 'candidates/v001/Helper.watsup'
+        self.publish(source, self.spec, 'p4', 'P4Spec')
+        proof = self.prop / 'candidates/v003/Equivalence.v'
+        with proof.open('a') as output:
+            output.write('''
+From CandidateV001Spec.Generated Require Import Types_0000.
+From CandidateV002Spec.Generated Require Import Types_0000.
+From P4Spec.Generated Require Import Types_0000.
+Open Scope N_scope.
+Module One := CandidateV001Spec.Generated.Types_0000.
+Module Two := CandidateV002Spec.Generated.Types_0000.
+Module Primary := P4Spec.Generated.Types_0000.
+Example one_load : One.type_token_TAG_load (One.type_token_TAG 3) = Some 3.
+Proof. reflexivity. Qed.
+Example two_load : Two.type_token_TAG_load (Two.type_token_TAG 4) = Some 4.
+Proof. reflexivity. Qed.
+Example primary_load : Primary.type_token_TAG_load (Primary.type_token_TAG 5) = Some 5.
+Proof. reflexivity. Qed.
+Example mismatch_load : One.type_token_TAG_load One.type_token_EMPTY = None.
+Proof. reflexivity. Qed.
+Fail Definition cross_candidate (x : One.type_token) : Two.type_token := x.
+Fail Definition cross_specification (x : One.type_token) : Primary.type_token := x.
+''')
+        fixed = {p: sha256(p) for p in self.prop.rglob('*') if p.is_file()}
         session = check.Session(self.prop, fixture_root=self.spec)
         session.check()
         self.assertEqual(session.report['assumptions'], [])
-        for version in ['v002', 'v003']:
+        for path, expected in fixed.items():
+            self.assertEqual(sha256(path), expected, str(path))
+        for version in ['v001', 'v002', 'v003']:
             namespace = f'Candidate{version.capitalize()}Spec'
             target = f'candidate_{version}'
             self.assertIn(namespace, session.coq_flags)
@@ -131,7 +159,7 @@ Qed.
                 self.assertIn(f'{target}/{name}', session.report['source_hashes'])
             self.assertIn(f'property/candidates/{version}/Helper.watsup',
                           session.report['source_hashes'])
-        self.assertEqual(len(session.report['semantic_publications']), 2)
+        self.assertEqual(len(session.report['semantic_publications']), 4)
 
     def test_primary_publication_selects_its_profile_namespace(self):
         source = self.prop / 'candidates/v002/Helper.watsup'

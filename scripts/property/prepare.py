@@ -36,7 +36,7 @@ def initial_candidate(prop, original, namespace):
     start = original.index('Inductive predicate')
     end = original.index('\n\n', start)
     header = ('Require Import Property.Original.\n'
-              'From Coq Require Import String Ascii ZArith.\n'
+              'From Coq Require Import String Ascii ZArith List.\n'
               'From ALCoq Require Import Execution.\n'
               f'From {namespace}.Generated Require Import Types_0000 InductiveRelations.\n')
     write_source_once(candidate / 'Candidate.v', header + original[start:end] + '\n')
@@ -44,7 +44,7 @@ def initial_candidate(prop, original, namespace):
 Theorem equivalent : forall x : Original.Input,
   Original.predicate x <-> Candidate.predicate x.
 Proof.
-  intro x; split; intro H; destruct H; econstructor; eassumption.
+  intro x; split; intro H; destruct H; subst; econstructor; eauto.
 Qed.
 ''')
 

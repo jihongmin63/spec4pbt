@@ -90,6 +90,11 @@ def _validate_generation(run, source):
     return captured
 
 
+def _require_execution_api(plan):
+    if plan.get('execution_api_version') != 2:
+        raise ValueError('PropertyPlan execution_api_version must be 2; regenerate a new publication')
+
+
 def publication_plan(publication, source=None, config=None):
     publication = Path(publication)
     evidence = json.loads((publication / 'PassEvidence.json').read_text())
@@ -105,6 +110,7 @@ def publication_plan(publication, source=None, config=None):
     if not path.is_relative_to(publication.resolve()) or entry is None or _hash(path) != entry['sha256']:
         raise ValueError('publication plan artifact changed')
     plan = json.loads(path.read_text())
+    _require_execution_api(plan)
     if config is not None and plan['precondition'] != tomllib.loads(Path(config).read_text())['precondition']:
         raise ValueError('publication precondition mismatch')
     return plan
@@ -153,6 +159,7 @@ def render_original(source, config, *, publication=None, public_input_names=None
         plan = json.loads((output / 'PropertyPlan.json').read_text())
     else:
         plan = publication_plan(publication, source, config)
+    _require_execution_api(plan)
     fields = [{**field, 'coq_projection': 'input_' + field['coq_name']}
               for field in plan['inputs']]
     if public_input_names:
@@ -160,7 +167,7 @@ def render_original(source, config, *, publication=None, public_input_names=None
                   for field in fields]
     record = '; '.join(f"{field['coq_projection']} : {field['coq_type']}" for field in fields)
     text = ('From QuickChick Require Import QuickChick.\n'
-            'From Coq Require Import String Ascii ZArith.\n'
+            'From Coq Require Import String Ascii ZArith List.\n'
             'From ALCoq Require Import Execution.\n'
             f"From {plan['namespace']}.Generated Require Import Types_0000 InductiveRelations.\n"
             'Import QcDefaultNotation.\nOpen Scope string_scope.\n\n'
@@ -183,7 +190,9 @@ def render_original(source, config, *, publication=None, public_input_names=None
             'Inductive predicate : Input -> Prop :=\n| precondition : ')
     bindings = [f"({v['coq_name']} : {v['coq_type']})" for v in plan['variables']]
     states = [f'property_state_{i}' for i in range(len(plan['calls']))]
+    paths = [f'property_paths_{i}' for i in range(len(plan['calls']))]
     bindings += [f'({state} : FreshState)' for state in states]
+    bindings += [f'({path} : list PathId)' for path in paths]
     if bindings:
         text += 'forall ' + ' '.join(bindings) + ',\n'
     for index, call in enumerate(plan['calls']):
@@ -192,7 +201,8 @@ def render_original(source, config, *, publication=None, public_input_names=None
         result = ('tt' if not values else values[0] if len(values) == 1 else
                   '(' + ', '.join(values) + ')')
         args = ' '.join(call['inputs'])
-        text += f"    {call['relation']} {args} {state} (Success {result}) {states[index]} ->\n"
+        text += f"    {call['initial_paths']} = {paths[index]} ->\n"
+        text += f"    {call['relation']} {args} {paths[index]} None {state} (Success {result}) {states[index]} ->\n"
     text += '    predicate (mkInput ' + ' '.join(f['coq_name'] for f in fields) + ').\n\n'
     return text + render_input_codec(fields, plan['type_schema'])
 

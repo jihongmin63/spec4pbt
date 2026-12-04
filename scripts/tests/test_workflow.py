@@ -99,8 +99,9 @@ Require Extraction.
 Record Input := mkInput { input_x : N }.
 #[global] Instance inputShow : Show Input := {| show := fun i => show (input_x i) |}.
 Inductive predicate : Input -> Prop :=
-| precondition : forall x y final,
-    g_fixture_rel_Identity_execute x {| next_fresh := 0 |} (Success y) final ->
+| precondition : forall x y final paths,
+    Identity_paths tt = paths ->
+    Identity_eval x paths None {| next_fresh := 0 |} (Success y) final ->
     predicate (mkInput x).
 Definition encode_input (i : Input) : N := input_x i.
 Theorem generator_factory : forall x : Input, predicate x -> true = true.
@@ -129,8 +130,9 @@ From FixtureSpec.Generated Require Import InductiveRelations_0000.
 Record Input := mkInput { input_x : N }.
 #[global] Instance inputShow : Show Input := {| show := fun i => show (input_x i) |}.
 Inductive predicate : Input -> Prop :=
-| precondition : forall x y final,
-    g_fixture_rel_Identity_execute x {| next_fresh := 0 |} (Success y) final ->
+| precondition : forall x y final paths,
+    Identity_paths tt = paths ->
+    Identity_eval x paths None {| next_fresh := 0 |} (Success y) final ->
     predicate (mkInput x).
 Definition encode_input (i : Input) : string := show (input_x i).
 ''')
@@ -151,7 +153,8 @@ Proof. intros x; split; trivial. Qed.
 
     def test_record_input_candidate_derives_from_translated_relations(self):
         """The fork's tactic needs the selected predicate in its own module."""
-        property_dir = ROOT / 'properties/property_replay_demo'
+        from scripts.tests.property_v2_fixture import prepare_demo
+        property_dir = prepare_demo()
         result = subprocess.run(
             [sys.executable, str(ROOT / 'scripts/run.py'), str(property_dir),
              '--candidate', 'v001', '--derive-only'], cwd=ROOT,
@@ -164,7 +167,7 @@ Proof. intros x; split; trivial. Qed.
         self.assertEqual(report['generator_factory_assumptions'], [])
         derived = (reports[-1].parent / 'sources/Derived.v').read_text()
         self.assertIn('Inductive predicate_v001', derived)
-        self.assertIn('g_fixture_rel_B_execute', derived)
+        self.assertIn('B_eval', derived)
 
     def test_derive_only_selects_later_candidate_without_running_samples(self):
         result, run = self.invoke('run.py', '--candidate', 'v002', '--derive-only')

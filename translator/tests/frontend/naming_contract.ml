@@ -19,3 +19,8 @@ let () =
      Named ("type_box", [Nat]), "type_box_of_N_end";
      Named ("type_box", [Int]), "type_box_of_Z_end"];
   print_endline "structural type token contracts passed"
+
+let () =
+  assert (Naming.scoped_names ~reserved:["property_paths_0"]
+    ["path", "property_paths_0"; "first", "a_x2d_b"; "second", "a_x2d_b"] =
+    ["path", "property_paths_0_1"; "first", "a_x2d_b"; "second", "a_x2d_b_1"])
