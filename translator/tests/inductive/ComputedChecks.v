@@ -17,7 +17,7 @@ Inductive before_normalization : N -> FreshState -> EvalResult N -> FreshState -
     before_normalization n s Unmatch s.
 
 Theorem computation_normalization_equivalent n s o t :
-  Pre_eval n s o t <-> before_normalization n s o t.
+  Pre_eval n (Pre_paths tt) None s o t <-> before_normalization n s o t.
 Proof.
   split.
   - intro H. repeat invert_generated; [apply before_unmatch | apply before_success]; assumption.

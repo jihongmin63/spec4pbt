@@ -13,7 +13,7 @@ Definition division_error : ExecutionError :=
     (primitive_error (HostKind HostAssertion) "partial expression failed").
 
 Lemma error_direct s o t :
-  error_eval s o t <-> o = Error division_error /\ t = s.
+  error_eval (error_paths tt) None s o t <-> o = Error division_error /\ t = s.
 Proof.
   split.
   - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
@@ -21,7 +21,7 @@ Proof.
 Qed.
 
 Lemma always_direct n s o t :
-  Always_eval n s o t <-> o = Success tt /\ t = s.
+  Always_eval n (Always_paths tt) None s o t <-> o = Success tt /\ t = s.
 Proof.
   split.
   - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
@@ -30,7 +30,7 @@ Qed.
 
 (* A negated judgment that succeeds makes its rule unmatch. *)
 Theorem negated_success_unmatches n s o t :
-  Refuted_eval n s o t <-> o = Unmatch /\ t = s.
+  Refuted_eval n (Refuted_paths tt) None s o t <-> o = Unmatch /\ t = s.
 Proof.
   split.
   - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
@@ -38,7 +38,7 @@ Proof.
 Qed.
 
 Lemma faulty_direct n s o t :
-  Faulty_eval n s o t <-> o = Error division_error /\ t = s.
+  Faulty_eval n (Faulty_paths tt) None s o t <-> o = Error division_error /\ t = s.
 Proof.
   split.
   - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
@@ -47,7 +47,7 @@ Qed.
 
 (* An error inside a negated judgment propagates and blocks the later rule. *)
 Theorem negated_error_propagates n s o t :
-  Shielded_eval n s o t <-> o = Error division_error /\ t = s.
+  Shielded_eval n (Shielded_paths tt) None s o t <-> o = Error division_error /\ t = s.
 Proof.
   split.
   - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
@@ -100,9 +100,9 @@ Ltac successor_guards :=
 
 (* Mutually recursive calls alternate between the two functions. *)
 Theorem mutual_calls_alternate n :
-  (forall s o t, left_eval n s o t <->
+  (forall s o t, left_eval n (left_paths tt) None s o t <->
      o = Success (left_value n) /\ t = s) /\
-  (forall s o t, right_eval n s o t <->
+  (forall s o t, right_eval n (right_paths tt) None s o t <->
      o = Success (right_value n) /\ t = s).
 Proof.
   induction n as [|n [IHleft IHright]] using N.peano_ind.
@@ -113,16 +113,16 @@ Proof.
     all: try solve [intro H;
       repeat first [
         progress successor_guards
-        | match goal with H : left_eval _ _ _ _ |- _ =>
+        | match goal with H : left_eval _ (left_paths tt) None _ _ _ |- _ =>
             apply IHleft in H; destruct H as [E T]; subst end
-        | match goal with H : right_eval _ _ _ _ |- _ =>
+        | match goal with H : right_eval _ (right_paths tt) None _ _ _ |- _ =>
             apply IHright in H; destruct H as [E T]; subst end
         | invert_generated ];
       rewrite ?left_value_succ, ?right_value_succ; auto].
     all: intros [-> ->]; rewrite ?left_value_succ, ?right_value_succ.
-    all: assert (L : forall s, left_eval n s (Success (left_value n)) s)
+    all: assert (L : forall s, left_eval n (left_paths tt) None s (Success (left_value n)) s)
       by (intro; apply IHleft; auto).
-    all: assert (R : forall s, right_eval n s (Success (right_value n)) s)
+    all: assert (R : forall s, right_eval n (right_paths tt) None s (Success (right_value n)) s)
       by (intro; apply IHright; auto).
     all: eauto 14 using predecessor_cast with direct nocore.
 Qed.
@@ -130,13 +130,13 @@ Qed.
 Lemma apply_source A B (reference : FunctionRef A B) input s o t :
   Apply A B reference input s o t ->
   match reference in FunctionRef X Y return X -> FreshState -> EvalResult Y -> FreshState -> Prop with
-  | Ref_left => left_eval
+  | Ref_left => fun input => left_eval input (left_paths tt) None
   end input s o t.
 Proof. intro H. induction H. assumption. Qed.
 
 (* A function reference reaches the mutually recursive group. *)
 Theorem callback_reaches_mutual_group n s o t :
-  through_left_eval n s o t <->
+  through_left_eval n (through_left_paths tt) None s o t <->
   o = Success (left_value n) /\ t = s.
 Proof.
   destruct (mutual_calls_alternate n) as [Hleft _].
@@ -145,14 +145,12 @@ Proof.
       match goal with C : Apply _ _ _ _ _ _ _ |- _ =>
         apply apply_source, Hleft in C; destruct C as [E T]; subst end
       | invert_relation through_left_eval
-      | invert_relation through_left_scan
       | invert_relation through_left_eval_path
       | invert_relation through_left_path_1_after_call_1
       | invert_relation apply_nat_eval
-      | invert_relation apply_nat_scan
       | invert_relation apply_nat_eval_path
       | invert_relation apply_nat_path_1_after_call_1 ]; auto.
-  - intros [-> ->]. assert (L : left_eval n s (Success (left_value n)) s)
+  - intros [-> ->]. assert (L : left_eval n (left_paths tt) None s (Success (left_value n)) s)
       by (apply Hleft; auto). direct_construct.
 Qed.
 

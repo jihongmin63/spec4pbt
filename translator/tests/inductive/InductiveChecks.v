@@ -8,7 +8,7 @@ Open Scope string_scope.
 Open Scope N_scope.
 
 Lemma identity_direct n s o t :
-  Identity_eval n s o t <-> o = Success n /\ t = s.
+  Identity_eval n (Identity_paths tt) None s o t <-> o = Success n /\ t = s.
 Proof.
   split.
   - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
@@ -24,7 +24,7 @@ Definition called_second : PathId :=
 
 (* Both normal rules succeed, including when their returned values are equal. *)
 Lemma called_direct n s o t :
-  Called_eval n s o t <->
+  Called_eval n (Called_paths tt) None s o t <->
   o = Error (InternalErr (Nondeterminism called_first called_second)) /\ t = s.
 Proof.
   split.
@@ -33,7 +33,7 @@ Proof.
 Qed.
 
 Theorem overlapping_successes_exclude_success n value s t :
-  ~ Called_eval n s (Success value) t.
+  ~ Called_eval n (Called_paths tt) None s (Success value) t.
 Proof.
   intro H. apply called_direct in H. destruct H as [H _]. discriminate H.
 Qed.
@@ -43,7 +43,7 @@ Definition division_error : ExecutionError :=
     (primitive_error (HostKind HostAssertion) "partial expression failed").
 
 Lemma error_direct s o t :
-  error_eval s o t <-> o = Error division_error /\ t = s.
+  error_eval (error_paths tt) None s o t <-> o = Error division_error /\ t = s.
 Proof.
   split.
   - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
@@ -56,7 +56,7 @@ Proof.
 Qed.
 
 Lemma sink_direct s o t :
-  sink_eval s o t <-> o = Unmatch /\ t = s.
+  sink_eval (sink_paths tt) None s o t <-> o = Unmatch /\ t = s.
 Proof.
   split.
   - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
@@ -64,7 +64,7 @@ Proof.
 Qed.
 
 Lemma fallback_direct s o t :
-  fallback_eval s o t <-> o = Success 9 /\ t = s.
+  fallback_eval (fallback_paths tt) None s o t <-> o = Success 9 /\ t = s.
 Proof.
   split.
   - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
@@ -72,7 +72,7 @@ Proof.
 Qed.
 
 Lemma wraperror_direct s o t :
-  wraperror_eval s o t <-> o = Error division_error /\ t = s.
+  wraperror_eval (wraperror_paths tt) None s o t <-> o = Error division_error /\ t = s.
 Proof.
   split.
   - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
@@ -80,7 +80,7 @@ Proof.
 Qed.
 
 Lemma never_direct n s o t :
-  Never_eval n s o t <-> o = Unmatch /\ t = s.
+  Never_eval n (Never_paths tt) None s o t <-> o = Unmatch /\ t = s.
 Proof.
   split.
   - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
@@ -88,7 +88,7 @@ Proof.
 Qed.
 
 Lemma negated_direct n s o t :
-  Negated_eval n s o t <-> o = Success tt /\ t = s.
+  Negated_eval n (Negated_paths tt) None s o t <-> o = Success tt /\ t = s.
 Proof.
   split.
   - intro H. repeat (invert_generated; cbn in *; try discriminate); auto.
@@ -97,7 +97,7 @@ Qed.
 
 (* An unbound external supplies no evidence for any outcome or final state. *)
 Lemma arbitrary_direct s o t :
-  arbitrary_eval s o t <-> False.
+  arbitrary_eval (arbitrary_paths tt) None s o t <-> False.
 Proof.
   split; [| contradiction].
   intro H. inversion H; subst;

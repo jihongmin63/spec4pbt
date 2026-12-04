@@ -9,7 +9,7 @@ Open Scope N_scope.
 Set Universe Polymorphism.
 
 Lemma identity_direct n s o t :
-  identity_eval n s o t <-> o = Success n /\ t = s.
+  identity_eval n (identity_paths tt) None s o t <-> o = Success n /\ t = s.
 Proof.
   split.
   - intro H. repeat invert_generated; auto.
@@ -19,7 +19,7 @@ Qed.
 Lemma apply_source A B (reference : FunctionRef A B) input s o t :
   Apply A B reference input s o t ->
   match reference in FunctionRef X Y return X -> FreshState -> EvalResult Y -> FreshState -> Prop with
-  | Ref_identity => identity_eval
+  | Ref_identity => fun input => identity_eval input (identity_paths tt) None
   end input s o t.
 Proof. intro H. induction H. assumption. Qed.
 
@@ -51,9 +51,9 @@ Proof.
   assumption.
 Qed.
 
-Lemma apply_scan_step (A : Type) (ops : ValueOps A)
+Lemma apply_selection_step (A : Type) (ops : ValueOps A)
     (reference : FunctionRef A A) input branches saved s o t :
-  apply_scan A ops reference input branches saved s o t ->
+  apply_eval A ops reference input branches saved s o t ->
   match branches with
   | [] => o = match saved with Some (_, value) => Success value | None => Unmatch end /\ t = s
   | [_] => saved = None -> Apply A A reference input s o t
@@ -61,33 +61,30 @@ Lemma apply_scan_step (A : Type) (ops : ValueOps A)
   end.
 Proof.
   intro H. induction H; simpl; auto.
-  - destruct scan_rest as [|b rest]; simpl in *; auto.
-    intro E. subst. destruct IHapply_scan as [E T]; subst.
+  - destruct remaining_paths as [|b rest]; simpl in *; auto.
+    intro E. subst. destruct IHapply_eval as [E T]; subst.
     now apply apply_branch_step in H.
-  - destruct scan_rest as [|b rest]; simpl; auto.
+  - destruct remaining_paths as [|b rest]; simpl; auto.
     intro E. now apply apply_branch_step in H.
-  - destruct scan_rest as [|b rest]; simpl in *; auto.
-    intro E. destruct IHapply_scan as [E' T]; subst.
+  - destruct remaining_paths as [|b rest]; simpl in *; auto.
+    intro E. destruct IHapply_eval as [E' T]; subst.
     now apply apply_branch_step in H.
-  - destruct scan_rest; simpl; auto; discriminate.
+  - destruct remaining_paths; simpl; auto; discriminate.
 Qed.
 
 Lemma apply_step (A : Type) (ops : ValueOps A)
     (reference : FunctionRef A A) input s o t :
-  apply_eval A ops reference input s o t ->
+  apply_eval A ops reference input (apply_paths tt) None s o t ->
   exists result middle,
     Apply A A reference input s result middle /\
     apply_path_1_after_call_1 A ops result middle o t.
 Proof.
-  intro H. induction H; subst.
-  match goal with C : apply_scan _ _ _ _ _ _ _ _ _ |- _ =>
-    apply apply_scan_step in C; specialize (C eq_refl) end.
-  exists scan_outcome, scan_final. split; [assumption |].
-  destruct scan_outcome; direct_construct.
+  intro H. apply apply_selection_step in H. specialize (H eq_refl).
+  exists o, t. split; [exact H|]. destruct o; direct_construct.
 Qed.
 
 Lemma apply_direct n s o t :
-  apply_eval N nat_ops Ref_identity n s o t <->
+  apply_eval N nat_ops Ref_identity n (apply_paths tt) None s o t <->
   o = Success n /\ t = s.
 Proof.
   split.
@@ -99,12 +96,12 @@ Proof.
 Qed.
 
 Lemma call_direct n s o t :
-  call_identity_eval n s o t <->
+  call_identity_eval n (call_identity_paths tt) None s o t <->
   o = Success n /\ t = s.
 Proof.
   split.
   - intro H. repeat first [
-      match goal with C : apply_eval _ _ _ _ _ _ _ |- _ =>
+      match goal with C : apply_eval _ _ _ _ (apply_paths tt) None _ _ _ |- _ =>
         apply apply_direct in C; destruct C as [E T]; subst end
       | invert_generated ]; auto.
   - intros [-> ->]. direct_construct.
@@ -115,8 +112,8 @@ Lemma polymorphic_branch (A : Type) (ops : ValueOps A) value branch s o t :
   o = Success value /\ t = s.
 Proof. intro H. induction H; auto. Qed.
 
-Lemma polymorphic_scan (A : Type) (ops : ValueOps A) value branches saved s o t :
-  poly_identity_scan A ops value branches saved s o t ->
+Lemma polymorphic_selection (A : Type) (ops : ValueOps A) value branches saved s o t :
+  poly_identity_eval A ops value branches saved s o t ->
   match branches with
   | [] => o = match saved with Some (_, v) => Success v | None => Unmatch end /\ t = s
   | [_] => saved = None -> o = Success value /\ t = s
@@ -126,21 +123,19 @@ Proof.
   intro H. induction H; simpl; auto.
   - apply polymorphic_branch in H. destruct H as [E T]. discriminate.
   - apply polymorphic_branch in H. destruct H as [E T]. discriminate.
-  - destruct scan_rest as [|b rest]; simpl in *; auto.
+  - destruct remaining_paths as [|b rest]; simpl in *; auto.
     intro E. apply polymorphic_branch in H. destruct H as [E' T].
-    destruct IHpoly_identity_scan as [E'' T']. subst.
+    destruct IHpoly_identity_eval as [E'' T']. subst.
     inversion E'; auto.
-  - destruct scan_rest; simpl; auto; discriminate.
+  - destruct remaining_paths; simpl; auto; discriminate.
 Qed.
 
 Lemma polymorphic_direct (A : Type) (ops : ValueOps A) (value : A) s o t :
-  poly_identity_eval A ops value s o t <->
+  poly_identity_eval A ops value (poly_identity_paths tt) None s o t <->
   o = Success value /\ t = s.
 Proof.
   split.
-  - intro H. induction H; subst.
-    match goal with C : poly_identity_scan _ _ _ _ _ _ _ _ |- _ =>
-      apply polymorphic_scan in C; exact (C eq_refl) end.
+  - intro H. apply polymorphic_selection in H. exact (H eq_refl).
   - intros [-> ->]. direct_construct.
 Qed.
 
@@ -156,6 +151,6 @@ Definition type_capabilities : ValueOps Type :=
   {| equal_value := fun _ _ => true; compare_value := fun _ _ => Eq;
      print_value := fun _ _ => "type"%string; unparse_value := fun _ => Some "type"%string |}.
 Example polymorphic_execution_above_set s :
-  poly_identity_eval Type type_capabilities N s (@Success Type N) s.
+  poly_identity_eval Type type_capabilities N (poly_identity_paths tt) None s (@Success Type N) s.
 Proof. apply polymorphic_direct. split; reflexivity. Qed.
 Print Assumptions polymorphic_execution_above_set.

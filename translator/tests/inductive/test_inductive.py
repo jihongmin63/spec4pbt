@@ -60,6 +60,28 @@ def copy_proof(original, destination):
 
 
 class DirectRelationTests(unittest.TestCase):
+    def test_eval_contains_selection_without_separate_scan(self):
+        state = ROOT / "_opam-testing-theorems/checks"
+        run = Path(tempfile.mkdtemp(prefix="unified-eval.", dir=state))
+        result = subprocess.run(["bash", str(ROOT / "environment/env.sh"), "frontend",
+            os.environ["INDUCTIVE_BACKEND"], "--profile", "fixture", "--input", str(SOURCE),
+            "--output", str(run / "spec"), "--manifest", str(run / "manifest.json")],
+            text=True, capture_output=True)
+        (run / "translation.log").write_text(result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        generated = direct_source(run / "spec")
+        self.assertNotRegex(generated, r"\b\w+_(?:execute|scan|traverse)\b")
+        self.assertIn("Identity_eval : N -> list PathId -> option (PathId * (N)) -> FreshState", generated)
+        self.assertEqual(len(re.findall(r"Inductive Identity_eval :", generated)), 1)
+        self.assertIn("Definition Identity_paths (_ : unit) : list PathId", generated)
+        self.assertIn("Definition arbitrary_paths (_ : unit) : list PathId := []", generated)
+        self.assertLess(generated.index("Definition arbitrary_paths"), generated.index("Monomorphic Inductive"))
+        # Selection cases belong directly to eval, including the saved success base.
+        self.assertRegex(generated, r"Identity_eval_case_\d+ :.*Identity_eval .*\(\[\]\) \(Some")
+        public = (run / "spec/Generated/Relations_0000.v").read_text()
+        self.assertIn("Identity_eval", public)
+        self.assertIn("(Identity_paths tt) (None)", public)
+
     def test_case_names_identify_the_owning_relation(self):
         state = ROOT / "_opam-testing-theorems/checks"
         state.mkdir(parents=True, exist_ok=True)
@@ -145,7 +167,7 @@ class DirectRelationTests(unittest.TestCase):
         self.assertIn("Called_eval", generated)
         self.assertIn("Called_path_1_after_call_1", generated)
         self.assertIn("Called_path_1_after_call_1 : N -> EvalResult (N)", generated)
-        self.assertIn("Called_scan", generated)
+        self.assertNotIn("Called_scan", generated)
         self.assertIn("error_eval", generated)
         self.assertIn("sink_eval", generated)
         self.assertIn("fallback_path_1_after_call_1", generated)
@@ -195,7 +217,7 @@ class DirectRelationTests(unittest.TestCase):
         generated = direct_source(source)
         self.assertIn("with right_eval", generated)
         self.assertIn("Refuted_path_1_after_call_1", generated)
-        self.assertIn("Shielded_scan", generated)
+        self.assertIn("Shielded_eval", generated)
         self.assertNotIn("Eval ", generated)
         spec = importlib.util.spec_from_file_location("translate_driver_control", ROOT / "scripts/translate.py")
         driver = importlib.util.module_from_spec(spec)
@@ -212,6 +234,28 @@ class DirectRelationTests(unittest.TestCase):
         self.assertEqual(checked.stdout.count("Closed under the global context"), 6)
         self.assertNotIn("Axioms:", checked.stdout)
 
+    def test_unified_eval_recursive_generation(self):
+        run = Path(tempfile.mkdtemp(prefix="recursive-eval-generation.",
+                                   dir=ROOT / "_opam-testing-theorems/checks"))
+        source = run / "spec"
+        result = subprocess.run(["bash", str(ROOT / "environment/env.sh"), "frontend",
+            os.environ["INDUCTIVE_BACKEND"], "--profile", "fixture", "--input",
+            str(SOURCE.parent / "control.watsup"), "--output", str(source),
+            "--manifest", str(run / "manifest.json")], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        spec = importlib.util.spec_from_file_location("recursive_eval_driver", ROOT / "scripts/translate.py")
+        driver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(driver)
+        compile_generated(driver, source, "fixture", run, {"commands": []})
+        destination = source / "ControlGeneration.v"
+        copy_proof(SOURCE.parent / destination.name, destination)
+        result = subprocess.run(["bash", str(ROOT / "environment/env.sh"), "coqc", "-q",
+            "-Q", str(run / "support"), "ALCoq", "-Q", str(source), "FixtureSpec",
+            str(destination)], capture_output=True, text=True, timeout=120)
+        (run / "ControlGeneration.log").write_text(result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 0, str(run) + "\n" + result.stdout + result.stderr)
+        self.assertIn("Closed under the global context", result.stdout)
+
     def test_fresh_state_is_carried_into_next_clause(self):
         state = ROOT / "_opam-testing-theorems/checks"
         state.mkdir(parents=True, exist_ok=True)
@@ -224,7 +268,7 @@ class DirectRelationTests(unittest.TestCase):
         result = subprocess.run(command, cwd=run, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         generated = direct_source(source)
-        self.assertIn("Paths_scan", generated)
+        self.assertIn("Paths_eval", generated)
         spec = importlib.util.spec_from_file_location("translate_driver_fresh", ROOT / "scripts/translate.py")
         driver = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(driver)

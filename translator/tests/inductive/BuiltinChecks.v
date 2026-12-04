@@ -20,7 +20,7 @@ Lemma map_identity {A} (xs : list A) : map (fun x => x) xs = xs.
 Proof. induction xs; simpl; congruence. Qed.
 
 Lemma max_empty s o t :
-  max_nat_eval [] s o t <-> o = Unmatch /\ t = s.
+  max_nat_eval [] (max_nat_paths tt) None s o t <-> o = Unmatch /\ t = s.
 Proof.
   split.
   - intro H. inversion H; subst; cbn [P4.max_nat] in *;
@@ -29,7 +29,7 @@ Proof.
 Qed.
 
 Lemma max_nonempty x xs s o t :
-  max_nat_eval (x :: xs) s o t <->
+  max_nat_eval (x :: xs) (max_nat_paths tt) None s o t <->
   o = Success (fold_left N.max xs x) /\ t = s.
 Proof.
   split.
@@ -43,7 +43,7 @@ Proof.
 Qed.
 
 Lemma text_direct input s o t :
-  text_to_int_eval input s o t <->
+  text_to_int_eval input (text_to_int_paths tt) None s o t <->
   match parse_integer input with
   | Some value => o = Success value /\ t = s
   | None => o = Error (error_at "@WORKSPACE@/translator/tests/inductive/builtin.watsup:4.1-4.37"

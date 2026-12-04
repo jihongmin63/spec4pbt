@@ -6,7 +6,12 @@ Import ListNotations.
 Open Scope N_scope.
 #[local] Hint Extern 0 (_ = _) => reflexivity : numeric.
 #[local] Hint Constructors
-large_eval_path large_scan large_eval add_eval_path add_scan add_eval multiply_eval_path multiply_scan multiply_eval difference_eval_path difference_scan difference_eval negative_eval_path negative_scan negative_eval quotient_eval_path quotient_scan quotient_eval remainder_eval_path remainder_scan remainder_eval less_eval_path less_scan less_eval length_eval_path length_scan length_eval text_length_eval_path text_length_scan text_length_eval : numeric.
+large_eval_path large_eval add_eval_path add_eval
+multiply_eval_path multiply_eval difference_eval_path difference_eval
+negative_eval_path negative_eval quotient_eval_path quotient_eval
+remainder_eval_path remainder_eval less_eval_path less_eval
+length_eval_path length_eval text_length_eval_path text_length_eval : numeric.
+#[local] Hint Extern 1 => progress (unfold add_paths, difference_paths, large_paths, length_paths, less_paths, multiply_paths, negative_paths, quotient_paths, remainder_paths, text_length_paths in *) : numeric.
 Ltac run := unfold large, add, multiply, difference, negative, quotient, remainder, less, length, text_length; eexists; solve [eauto 8 with numeric nocore].
 Example large_literal : large 18446744073709551616.
 Proof. run. Qed.

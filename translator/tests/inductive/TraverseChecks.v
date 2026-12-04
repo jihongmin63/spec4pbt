@@ -33,7 +33,7 @@ Proof.
 Qed.
 
 Lemma direct_each xs s o t :
-  each_eval xs s o t <->
+  each_eval xs (each_paths tt) None s o t <->
   o = Success (map step xs) /\ t = s.
 Proof.
   split.

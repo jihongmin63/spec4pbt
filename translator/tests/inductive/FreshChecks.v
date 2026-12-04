@@ -11,7 +11,7 @@ Open Scope N_scope.
 Definition state n : FreshState := {| next_fresh := n |}.
 
 Lemma fresh_builtin_direct s o t :
-  fresh_typeId_eval s o t <->
+  fresh_typeId_eval (fresh_typeId_paths tt) None s o t <->
   o = Success (String.append "FRESH__" (print_nat (next_fresh s))) /\
   t = state (S (next_fresh s)).
 Proof.
@@ -21,7 +21,7 @@ Proof.
 Qed.
 
 Theorem failed_clause_consumes_fresh n s :
-  Paths_eval n (state s)
+  Paths_eval n (Paths_paths tt) None (state s)
     (Success (String.append "FRESH__" (print_nat (S s))))
     (state (S (S s))).
 Proof.

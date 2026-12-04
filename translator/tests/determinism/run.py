@@ -44,7 +44,13 @@ def automation(source, boundaries=False):
         for name in ['returned_miss_model', 'returned_abort_model', 'thrown_miss_model', 'host_model']:
             text += f'| |- {name} _ _ _ => unfold {name}; split; reflexivity\n'
         text += '| |- echo_model _ _ _ _ _ _ => unfold echo_model; split; reflexivity\n'
-    return text + 'end].\n'
+    text += 'end].\n'
+    text += ('Ltac relation_head T := lazymatch T with | ?F ?X => relation_head F | _ => T end.\n'
+             'Ltac invert_relation R := match goal with H : ?T |- _ => '
+             'let head := relation_head T in constr_eq head R; inversion H; clear H; subst end.\n')
+    text += 'Ltac invert_generated := first [' + ' | '.join(
+        'invert_relation ' + name for name in relations) + '].\n'
+    return text
 
 
 def run(backend, frontend, directory):
@@ -80,7 +86,8 @@ def run(backend, frontend, directory):
                 ('echo', 'echo_model'), ('returned_miss', 'returned_miss_model'),
                 ('returned_abort', 'returned_abort_model'), ('thrown_miss', 'thrown_miss_model'),
                 ('host_throw', 'host_model'),
-                ('callback_extern', '(callback_model inner_eval)'),
+                ('callback_extern', '(callback_model (inner_eval (inner_paths tt) None))'),
+                ('callback_input', '(fun input => callback_model (inner_input_eval input (inner_input_paths tt) None))'),
             ]:
                 bindings += ['--extern', f'{function}={model}']
         if not generated:

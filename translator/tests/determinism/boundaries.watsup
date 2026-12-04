@@ -39,3 +39,13 @@ extern dec $echo<X>(X) : X
 var n : nat
 dec $poly_case(nat) : nat
 def $poly_case(n) = $echo<nat>(n)
+
+extern dec $callback_input(nat) : nat
+dec $inner_input(nat) : nat
+def $inner_input(n) = n
+  -- if t = $fresh_typeId()
+def $inner_input(n) = n
+  -- if t = $fresh_typeId()
+dec $callback_input_case(nat) : nat
+def $callback_input_case(n) = 7
+def $callback_input_case(n) = $callback_input(n)

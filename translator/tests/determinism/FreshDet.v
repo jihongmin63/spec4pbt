@@ -6,7 +6,7 @@ Import ListNotations. Open Scope string_scope.
 Open Scope N_scope.
 
 Example saved_output_final_state :
- Paths_eval 0 {| next_fresh := 0 |}
+ Paths_eval 0 (Paths_paths tt) None {| next_fresh := 0 |}
    (Success "FRESH__0") {| next_fresh := 2 |}.
 Proof.
  replay.

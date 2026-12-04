@@ -64,9 +64,9 @@ let render_relations ctx =
     let args=if d.namespace="rel"then arguments else arguments@outputs in
     let values=parameter_values ps@List.map(fun(b:binding)->identifier b.name)args in
     let public=apply d.generated_name values in
-    let execution = apply (Execution_api.eval_name d.generated_name)
-      (parameter_values ps @ List.map(fun(b:binding)->identifier b.name)inputs @
-       ["{| next_fresh := 0 |}"; "Success " ^ par out; "final"]) in
+    let execution = Execution_api.start_call d.generated_name (parameter_values ps)
+      (List.map(fun(b:binding)->identifier b.name)inputs)
+      "{| next_fresh := 0 |}" ("Success " ^ par out) "final" in
     let definition="Definition " ^ d.generated_name ^ " " ^ param_binders ps ^ " " ^ String.concat " " (List.map binding args) ^ " : Prop :=\n" ^
       "exists final, " ^ execution ^ ".\n" in
     if d.kind="ExternRelD" || d.kind="ExternDecD" then
