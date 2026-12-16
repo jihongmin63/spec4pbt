@@ -39,6 +39,7 @@ def prepare_demo():
     header = ('Require Import Property.Original Property.candidates.v001.Candidate.\n'
               'From Coq Require Import NArith List.\n'
               'From ALCoq Require Import Execution.\n'
+              'From FixtureSpec.Generated Require Import InductiveRelations.\n'
               'From CandidateV002Spec.Generated Require Import InductiveRelations.\n')
     (candidate / 'Candidate.v').write_text(header + f'''Inductive predicate : Original.Input -> Prop :=
 | step : forall (input : Original.Input) (output : N) (final : FreshState) (paths : list PathId),

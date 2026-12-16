@@ -49,7 +49,23 @@ class CandidateNamespaceTests(unittest.TestCase):
         self.spec = self.directory / 'specification'
         self.prop.mkdir()
         (self.prop / 'Original.v').write_text('''From QuickChick Require Import QuickChick.
-From Coq Require Import NArith.
+From Coq Require Import NArith String Ascii.
+From ALCoq Require Import Execution.
+Derive GenSized for ascii.
+Derive GenSized for string.
+Derive GenSized for PathId.
+Derive EnumSized for ascii.
+Derive EnumSized for string.
+Derive EnumSized for PathId.
+#[global] Instance pathIdEq : Dec_Eq PathId.
+Proof. dec_eq. Defined.
+#[global] Instance stateGen : GenSized FreshState :=
+  {| arbitrarySized := fun size => bindGen (arbitrarySized size)
+       (fun n => returnGen {| next_fresh := n |}) |}.
+#[global] Instance stateEq : Dec_Eq FreshState.
+Proof. dec_eq. Defined.
+#[global] Instance unitGen : GenSized unit :=
+  {| arbitrarySized := fun _ => returnGen tt |}.
 Definition Input := N.
 Definition encode_input (x : Input) : string := show x.
 Inductive predicate : Input -> Prop := | any : forall (x : N), predicate x.
@@ -94,8 +110,11 @@ Inductive predicate : Input -> Prop := | any : forall (x : N), predicate x.
                               'rule Helper/main: n n\n')
             destination = self.spec / 'candidates' / version
             self.publish(source, destination, profile, namespace)
-            imports += (f'From {namespace}.Generated Require Import InductiveRelations_0000.\n'
-                        'From ALCoq Require Import Execution.\n')
+            # The pinned tactic resolves helper computations by their short
+            # names, including those used by predecessor candidate predicates.
+            imports += (f'From {namespace}.Generated Require Export InductiveRelations_0000.\n'
+                        'From ALCoq Require Import Execution.\n'
+                        '#[local] Hint Constructors Helper_eval Helper_eval_path : core.\n')
             predicate = f'''Inductive predicate : Original.Input -> Prop :=
 | step : forall (x y : N) (final : FreshState) (paths : list PathId),
     {previous}.predicate x ->
@@ -106,7 +125,7 @@ Inductive predicate : Input -> Prop := | any : forall (x : N), predicate x.
             proof = f'''Proof.
   intro x; split; intro H.
   - eapply Property.candidates.{version}.Candidate.step; [exact H | reflexivity |].
-    unfold Helper_paths. econstructor 5; [econstructor; reflexivity | constructor].
+    unfold Helper_paths. eauto 8.
   - inversion H; subst; assumption.
 Qed.
 '''

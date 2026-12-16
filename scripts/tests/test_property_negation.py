@@ -192,8 +192,10 @@ class NegationWorkflowTests(unittest.TestCase):
             '"fresh_id":r["fresh_id"]}\n'
             ' if response["status"]=="returned": response["outputs"]=[]\n'
             ' print(json.dumps(response),flush=True)\n')
+        # Inverse scans reject intermediate state witnesses as well as inputs.
+        # Preserve the seed and size while allowing enough sampling attempts.
         args = Namespace(property=prop, action='sample', spec=manifest, implementation=None,
-                         target='spec', timeout=20, candidate='v001', count=6, size=16, seed=0,
+                         target='spec', timeout=20, candidate='v001', count=256, size=16, seed=0,
                          input_json=None, samples_file=None)
         path, ok = execute(args)
         report = json.loads(path.read_text())

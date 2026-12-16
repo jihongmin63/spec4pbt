@@ -67,11 +67,14 @@ def derivation(candidate, selected_source):
     predicate = f'predicate_{candidate}'
     return PRELUDE + f'''Require Sequence.
 {selected_source}
+(* Extraction may also include Enumerators.run. Give the sampler's G runner
+   an explicit name instead of relying on extraction's run/run0 ordering. *)
+Definition property_run_generator {{A : Type}} (g : G A) := @Generators.run A g.
 Theorem generator_factory : forall x : Property.Original.Input,
   {predicate} x -> true = true.
 Proof.
   quickchick 2.
-  Extraction "generator.ml" GenSizedSuchThat_{predicate}_O Property.Original.encode_input.
+  Extraction "generator.ml" GenSizedSuchThat_{predicate}_O Property.Original.encode_input property_run_generator.
   intros; reflexivity.
 Qed.
 Print Assumptions generator_factory.
@@ -95,7 +98,7 @@ let () =
   print_char '[';
   for i = 0 to SAMPLER_COUNT - 1 do
     if i > 0 then print_char ',';
-    match Generator.run (Generator.GENERATOR_NAME SAMPLER_SIZE) SAMPLER_SIZE seed with
+    match Generator.property_run_generator (Generator.GENERATOR_NAME SAMPLER_SIZE) SAMPLER_SIZE seed with
     | None -> print_string "null"
     | Some input -> print_json (Generator.encode_input input)
   done;

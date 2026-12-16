@@ -179,8 +179,10 @@ class UnifiedWorkflowTests(unittest.TestCase):
         source = DECLARATION.replace('[external_result]', '[only_seven]').replace(
             '  -- External:', '  -- if x = 7\n  -- External:')
         (second / 'Property.spectec').write_text(source)
+        # Both x = 7 and the generated initial state must match. Keep the
+        # seed and size fixed while allowing enough rejection attempts.
         args = Namespace(property=second, action='sample', spec=self.manifest,
-                         implementation=None, candidate='v001', count=8, size=16, seed=7)
+                         implementation=None, candidate='v001', count=4096, size=16, seed=7)
         path, ok = self.module().execute(args)
         report = json.loads(path.read_text())
         self.assertTrue(ok, report.get('error', report))

@@ -171,11 +171,46 @@ class FixedOriginalTests(unittest.TestCase):
 class WorkflowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        (DEMO / '.runs').mkdir(exist_ok=True)
+        from scripts.property import rocq
+
+        cls.root = Path(tempfile.mkdtemp(prefix='legacy-workflow.',
+                                        dir=ROOT / '_opam-testing-theorems/checks'))
+        cls.prop = cls.root / 'properties/property_replay_demo'
+        cls.prop.mkdir(parents=True)
+        source = cls.root / 'specification/property_replay_demo/source/Property.watsup'
+        source.parent.mkdir(parents=True)
+        source.write_bytes((ROOT / 'specification/property_replay_demo/source/Property.watsup').read_bytes())
+        (cls.prop / 'Property.spectec').write_bytes(source.read_bytes())
+        config = cls.prop / 'Property.toml'
+        config.write_bytes((DEMO / 'Property.toml').read_bytes())
+        publication = rocq.translate_property(
+            source, config, cls.root / 'specification/property_replay_demo')
+        (cls.prop / 'Original.v').write_text(
+            rocq.render_original(source, config, publication=publication))
+        adapter = cls.root / 'adapters/property_replay_demo/demo_external.py'
+        adapter.parent.mkdir(parents=True)
+        adapter.write_bytes((ROOT / 'adapters/property_replay_demo/demo_external.py').read_bytes())
+        (cls.prop / '.runs').mkdir()
+
+    def hashes(self):
+        with patch.object(cli, 'ROOT', self.root), patch.object(
+                cli, 'BRIDGE', self.root / 'scripts/property/native'):
+            return fixed_hashes(self.prop)
 
     def invoke(self, *args):
-        result = subprocess.run([sys.executable, '-B', '-m', 'scripts.property.cli',
-                                 str(DEMO), *args], cwd=ROOT,
+        # Select an isolated legacy root while exercising the real CLI parser
+        # and dispatch. Existing demo publications and baselines remain fixed.
+        entrypoint = '''from pathlib import Path
+import sys
+from unittest.mock import patch
+from scripts.property import legacy
+from scripts.property.cli import main
+root = Path(sys.argv.pop(1))
+with patch.object(legacy, 'ROOT', root), patch.object(legacy, 'BRIDGE', root / 'scripts/property/native'):
+    raise SystemExit(main())
+'''
+        result = subprocess.run([sys.executable, '-B', '-c', entrypoint,
+                                 str(self.root), str(self.prop), *args], cwd=ROOT,
                                 capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         path = Path(result.stdout.strip())
@@ -184,6 +219,9 @@ class WorkflowTests(unittest.TestCase):
     def test_prepare_replay_and_debug_are_separate(self):
         prepared, _ = self.invoke('prepare', '--target', 'replay')
         self.assertEqual(prepared['status'], 'passed')
+        baseline = self.prop / '.runs/fixed-original.json'
+        fixed = baseline.read_bytes()
+        hashes = self.hashes()
         replay, replay_dir = self.invoke('replay', '--input-json', INPUT)
         debug, debug_dir = self.invoke('debug', '--input-json', INPUT)
         self.assertEqual(replay['status_counts'], {'failed': 1})
@@ -193,9 +231,11 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('adapter_hashes', replay)
         self.assertNotIn('adapter_hashes', debug)
         self.assertNotEqual(replay_dir, debug_dir)
+        self.assertEqual(baseline.read_bytes(), fixed)
+        self.assertEqual(self.hashes(), hashes)
 
     def test_old_batch_is_rejected_when_fixed_hash_differs(self):
-        with tempfile.TemporaryDirectory(dir=DEMO / '.runs') as temp:
+        with tempfile.TemporaryDirectory(dir=self.prop / '.runs') as temp:
             run = Path(temp)
             samples = run / 'samples.json'
             samples.write_text('[null]\n')
@@ -205,7 +245,7 @@ class WorkflowTests(unittest.TestCase):
                 input_json = None
                 samples_file = samples
             with self.assertRaisesRegex(ValueError, 'fixed source changed'):
-                read_inputs(Args(), DEMO, fixed_hashes(DEMO))
+                read_inputs(Args(), self.prop, self.hashes())
 
 
 if __name__ == '__main__':

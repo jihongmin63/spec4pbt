@@ -90,12 +90,27 @@ Qed.
         driver.compile_generated(source, 'fixture', run, {'commands': []})
         probe = run / 'Probe.v'
         probe.write_text('''From QuickChick Require Import QuickChick.
-From Coq Require Import Arith NArith List Bool.
+From Coq Require Import Arith NArith List Bool String Ascii.
 From ALCoq Require Import Execution.
 From FixtureSpec.Generated Require Import InductiveRelations_0000.
 Import ListNotations QcDefaultNotation.
 Open Scope qc_scope.
 Require Extraction.
+Derive GenSized for ascii.
+Derive GenSized for string.
+Derive GenSized for PathId.
+Derive EnumSized for ascii.
+Derive EnumSized for string.
+Derive EnumSized for PathId.
+#[global] Instance pathIdEq : Dec_Eq PathId.
+Proof. dec_eq. Defined.
+#[global] Instance stateGen : GenSized FreshState :=
+  {| arbitrarySized := fun size => bindGen (arbitrarySized size)
+       (fun n => returnGen {| next_fresh := n |}) |}.
+#[global] Instance stateEq : Dec_Eq FreshState.
+Proof. dec_eq. Defined.
+#[global] Instance unitGen : GenSized unit :=
+  {| arbitrarySized := fun _ => returnGen tt |}.
 Record Input := mkInput { input_x : N }.
 #[global] Instance inputShow : Show Input := {| show := fun i => show (input_x i) |}.
 Inductive predicate : Input -> Prop :=

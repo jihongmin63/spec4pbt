@@ -315,6 +315,51 @@ def _render_adt_generators(type_schema, ranks):
     return '\n'.join(lines)
 
 
+
+def _render_adt_equalities(type_schema):
+    """Close structural equality decisions used by deterministic scan witnesses."""
+    names = {name: f'property_decide_type_{index}'
+             for index, name in enumerate(sorted(type_schema))}
+    primitive = {'nat': 'N.eq_dec', 'int': 'Z.eq_dec',
+                 'text': 'String.string_dec', 'bool': 'Bool.bool_dec'}
+    lines = []
+    for component in _components(type_schema, list(type_schema)):
+        recursive = len(component) > 1 or any(
+            name in case['fields'] for name in component
+            for case in type_schema[name]['constructors'])
+        for index, name in enumerate(component):
+            keyword = 'with' if index else 'Fixpoint' if recursive else 'Definition'
+            typ = type_schema[name]['coq_type']
+            structural = ' {struct x}' if recursive else ''
+            lines.append(f'{keyword} {names[name]} (x y : {typ}){structural} : '
+                         '{x = y} + {x <> y}' +
+                         ('.' if index == len(component) - 1 else ''))
+        lines.append('Proof.')
+        for name in component:
+            cases = type_schema[name]['constructors']
+            def pattern(prefix):
+                return '[ ' + ' | '.join(' '.join(f'{prefix}_{i}' for i in range(len(case['fields'])))
+                                        for case in cases) + ' ]'
+            lines.append(f'  - destruct x as {pattern("x")}, y as {pattern("y")}; '
+                         'try (left; reflexivity); try (right; discriminate).')
+            for case in cases:
+                if not case['fields']:
+                    continue
+                for index, field in enumerate(case['fields']):
+                    decision = primitive.get(field, names.get(field))
+                    bullet = '    +' if index == 0 else '     '
+                    lines.append(f'{bullet} destruct ({decision} x_{index} y_{index}) '
+                                 'as [field_eq | field_neq]; '
+                                 f'[subst y_{index} | right; intro contra; apply field_neq; now inversion contra].')
+                lines.append('      left; reflexivity.')
+        lines.append('Defined.')
+        for name in component:
+            lines.append(f"#[global] Instance {names[name]}_instance : "
+                         f"Dec_Eq {type_schema[name]['coq_type']}.\n"
+                         f'Proof. constructor; exact {names[name]}. Defined.')
+    return '\n'.join(lines) + '\n'
+
+
 def render_type_generators(type_schema):
     """Render constructor generators and provide UTF-8 text to the typed wire.
 
@@ -349,4 +394,4 @@ Fixpoint property_gen_text (size : nat) : G string :=
 #[global] Instance property_gen_sized_text : GenSized string :=
   {| arbitrarySized := fun size => bindGen (choose (0, size)%nat) property_gen_text |}.
 '''
-    return text + _render_adt_generators(type_schema, ranks) + '\n'
+    return text + _render_adt_generators(type_schema, ranks) + '\n' + _render_adt_equalities(type_schema)
