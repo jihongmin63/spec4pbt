@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import hashlib
 import json
@@ -43,6 +43,29 @@ class Goal:
     initial_fresh: int
     final_fresh: int
     theorem_name: str
+    outcome_kind: str = 'Success'
+
+    def __post_init__(self) -> None:
+        if self.outcome_kind not in ('Success', 'Unmatch', 'Error'):
+            raise ValueError('invalid goal outcome kind')
+        if not isinstance(self.expected_term, str) or (
+                self.expected_term != '' if self.outcome_kind == 'Unmatch'
+                else not self.expected_term.strip()):
+            raise ValueError('goal expected term differs from outcome kind')
+        if any(type(value) is not int or value < 0
+               for value in (self.initial_fresh, self.final_fresh)):
+            raise ValueError('goal fresh states must be nonnegative integers')
+
+    def outcome_term(self) -> str:
+        return ('Unmatch' if self.outcome_kind == 'Unmatch' else
+                '(' + self.outcome_kind + ' ' + self.expected_term + ')')
+
+    def statement(self) -> str:
+        base = self.entry_relation.removesuffix('_eval')
+        input_term = (' ' + self.input_term) if self.input_term else ''
+        return (f'{self.entry_relation}{input_term} ({base}_paths tt) None '
+                f'{{| next_fresh := {self.initial_fresh} |}} {self.outcome_term()} '
+                f'{{| next_fresh := {self.final_fresh} |}}')
 
 
 @dataclass(frozen=True)
@@ -58,6 +81,7 @@ class ReplayEvent:
     before: int
     after: int
     complete: bool | None
+    cause: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -216,29 +240,46 @@ def create_run(parent: Path, case_id: str) -> Path:
 
 def parse_events(rows: list[dict]) -> tuple[ReplayEvent, ...]:
     """Reject malformed traces before proof generation can consume them."""
+    if not isinstance(rows, list):
+        raise ValueError('replay events must be a list')
     events: list[ReplayEvent] = []
     seen: set[int] = set()
     roots = 0
     for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError('malformed replay event: expected an object')
         try:
-            event = ReplayEvent(row["id"], row["parent"], row["kind"], row["target"],
-                                row["source"], row["location"], tuple(row["args"]),
-                                row["outcome"], row["before"], row["after"],
-                                row.get("complete"))
+            if any(not isinstance(row[key], str) for key in
+                   ('kind', 'target', 'source', 'location', 'outcome')) or \
+                    not isinstance(row['args'], list) or \
+                    any(not isinstance(arg, str) for arg in row['args']) or \
+                    any(type(row[key]) is not int or row[key] < 0
+                        for key in ('id', 'parent', 'before', 'after')) or \
+                    (row.get('cause') is not None and not isinstance(row['cause'], dict)):
+                raise ValueError('malformed replay event field types')
+            outcome = row['outcome']
+            if outcome != 'Unmatch' and not (
+                    outcome.startswith('Success ') and outcome[8:].strip() or
+                    outcome.startswith('Error (') and outcome.endswith(')') and outcome[7:-1].strip()):
+                raise ValueError('unresolved or invalid replay outcome')
+            event = ReplayEvent(row['id'], row['parent'], row['kind'], row['target'],
+                                row['source'], row['location'], tuple(row['args']),
+                                outcome, row['before'], row['after'], row.get('complete'),
+                                row.get('cause'))
         except (KeyError, TypeError) as error:
-            raise ValueError(f"malformed replay event: {error}") from error
-        if not isinstance(event.id, int) or event.id <= 0 or event.id in seen:
-            raise ValueError(f"duplicate or invalid event id: {event.id}")
+            raise ValueError(f'malformed replay event: {error}') from error
+        if event.id <= 0 or event.id in seen:
+            raise ValueError(f'duplicate or invalid event id: {event.id}')
         if event.parent == 0:
             roots += 1
         elif event.parent not in seen:
-            raise ValueError(f"missing, forward, or cyclic parent for event {event.id}")
+            raise ValueError(f'missing, forward, or cyclic parent for event {event.id}')
         if event.complete is not None and event.complete is not True:
-            raise ValueError(f"incomplete replay event {event.id}")
+            raise ValueError(f'incomplete replay event {event.id}')
         seen.add(event.id)
         events.append(event)
     if roots != 1 or not events or events[0].parent != 0:
-        raise ValueError("replay must have exactly one root")
+        raise ValueError('replay must have exactly one root')
     return tuple(events)
 
 
@@ -293,6 +334,31 @@ def _input_snapshot(previous: Path, hashes: dict[str, str]) -> tuple[dict, Path]
     return snapshot, recorded_root
 
 
+def _matches_goal(goal: Goal, outcome: str) -> bool:
+    return ((goal.outcome_kind == 'Success' and goal.expected_term == 'case_expected'
+             and outcome.startswith('Success ')) or
+            (goal.outcome_kind == 'Unmatch' and goal.expected_term == '' and outcome == 'Unmatch') or
+            (goal.outcome_kind == 'Error' and goal.expected_term == 'case_error'
+             and outcome == 'Error (case_error)'))
+
+
+def _check_error_certificates(rows: list[dict], trace_text: str, metadata_path: Path) -> None:
+    """Bind sealed error observations to metadata-derived concrete definitions."""
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise ValueError('malformed sealed replay events')
+    if not any(row.get('cause') is not None or str(row.get('outcome', '')).startswith('Error')
+               for row in rows):
+        return
+    from .native import IncompleteError, resolve_error_certificate
+    try:
+        resolved, definitions = resolve_error_certificate(rows, metadata_path)
+    except IncompleteError as error:
+        raise ValueError('invalid sealed error certificate: ' + str(error)) from error
+    actual = re.findall(r'^Definition case_error(?:_[0-9]+)? : ExecutionError := .*\n', trace_text, re.M)
+    if resolved != rows or ''.join(actual) != definitions or not trace_text.endswith(definitions):
+        raise ValueError('sealed error certificate differs from concrete TraceData definitions')
+
+
 def import_case(translation: TranslationBundle, previous: Path,
                 case_id: str, run: Path) -> CaseBundle:
     """Replay a newly collected bundle without importing any previous proof."""
@@ -318,13 +384,16 @@ def import_case(translation: TranslationBundle, previous: Path,
             raise ValueError('replay data path escapes bundle')
         _checked(path, digest)
     snapshot, snapshot_root = _input_snapshot(previous, manifest['files'])
-    events = parse_events(_json(previous / 'data/events.json'))
+    raw_events = _json(previous / 'data/events.json')
+    _check_error_certificates(raw_events, (previous / 'data/TraceData.v').read_text(),
+                              translation.metadata_path)
+    events = parse_events(raw_events)
     goal = Goal(**manifest['goal'])
     if goal.entry_relation != 'Program_ok_eval' or \
-            goal.input_term != 'case_input' or goal.expected_term != 'case_expected' or \
+            goal.input_term != 'case_input' or \
             events[0].kind != 'rel' or events[0].source != 'Program_ok' or \
             events[0].target != 'Program_ok' or \
-            not events[0].outcome.startswith('Success ') or \
+            not _matches_goal(goal, events[0].outcome) or \
             (events[0].before, events[0].after) != (goal.initial_fresh, goal.final_fresh):
         raise ValueError('replay root differs from Program_ok goal')
     if manifest['completeness'] != 'complete' or not all(e.complete is True for e in events):
@@ -353,8 +422,7 @@ def import_case(translation: TranslationBundle, previous: Path,
         row['snapshot'] = relocate(row['snapshot'])
         row['alternate_snapshots'] = [relocate(name) for name in row['alternate_snapshots']]
     (run / 'inputs/provenance.json').write_text(json.dumps(snapshot, indent=2) + '\n')
-    goal = Goal(goal.entry_relation, goal.input_term, goal.expected_term,
-                goal.initial_fresh, goal.final_fresh, case_id + '_Program_ok')
+    goal = replace(goal, theorem_name=case_id + '_Program_ok')
     provenance = run / 'provenance.json'
     provenance.write_text(json.dumps({'translation': str(translation.root),
         'replay': str(previous), 'case_bundle_sha256': _sha256(previous / 'case-bundle.json'),

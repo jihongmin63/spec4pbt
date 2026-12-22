@@ -1,0 +1,23 @@
+var n : nat
+var t : text
+syntax tag = | TAG
+builtin dec $bitacc(int, int, int) : int
+builtin dec $bitacc_replace(int, int, int, int) : int
+builtin dec $text_to_int(text) : int
+extern dec $error_abort() : nat
+extern dec $error_miss() : nat
+dec $paired(nat*, nat*) : (nat, nat)*
+def $paired(n_a*, n_b*) = (n_a, n_b)*
+dec $duplicate_bool(nat) : bool
+def $duplicate_bool(n) = true
+def $duplicate_bool(n) = false
+tbl dec $select(tag) : bool
+tbl def $select =
+ | TAG => true
+tbl dec $error_table(tag) : bool
+tbl def $error_table =
+ | TAG => $duplicate_bool(0)
+dec $table_miss() : bool
+tbl dec $unmatch_table(tag) : bool
+tbl def $unmatch_table =
+ | TAG => $table_miss()

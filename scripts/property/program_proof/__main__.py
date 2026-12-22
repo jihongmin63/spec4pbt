@@ -53,6 +53,7 @@ def main(argv: list[str] | None = None) -> int:
         report = verify.verify_case(case, sources, run, args.timeout)
         output = {'status': report.status, 'phase': report.phase,
                   'reason': report.reason, 'theorem_name': report.theorem_name,
+                  'outcome_kind': report.outcome_kind,
                   'evidence_dir': str(run)}
         status = report.status
     except (ValueError, OSError, KeyError, TypeError, native.IncompleteError) as error:

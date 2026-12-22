@@ -25,6 +25,7 @@ class VerificationReport:
     source_sha256: dict[str, str]
     specification_method: str
     shared_spec: dict | None
+    outcome_kind: str = 'Success'
 
 
 def _report(run: Path, report: VerificationReport) -> VerificationReport:
@@ -41,12 +42,7 @@ def verify_case(case: CaseBundle, sources: ProofSources,
     assumptions_closed = False
     coqchk_passed = False
     phase = 'validation'
-    base = case.goal.entry_relation.removesuffix('_eval')
-    input_term = (' ' + case.goal.input_term) if case.goal.input_term else ''
-    statement = (f'{case.goal.entry_relation}{input_term} ({base}_paths tt) None '
-                 f'{{| next_fresh := {case.goal.initial_fresh} |}} '
-                 f'(Success {case.goal.expected_term}) '
-                 f'{{| next_fresh := {case.goal.final_fresh} |}}')
+    statement = case.goal.statement()
     hashes = dict(sources.source_sha256)
     shared = None
     shared_record = None
@@ -55,7 +51,7 @@ def verify_case(case: CaseBundle, sources: ProofSources,
         return _report(run, VerificationReport(status, phase, reason,
                        tuple(commands), assumptions_closed, coqchk_passed,
                        sources.theorem_name, statement, hashes,
-                       'shared', shared_record))
+                       'shared', shared_record, case.goal.outcome_kind))
 
     try:
         if run != case.run.resolve() or timeout <= 0:
@@ -135,6 +131,7 @@ def verify_case(case: CaseBundle, sources: ProofSources,
             'From P4Spec.Generated Require Import ' + ' '.join(dict.fromkeys(
                 [sources.paths_unit, sources.dependency_unit])) + '.\n'
             'From Replay Require Import TraceData CaseData ProgramProof.\n'
+            'Open Scope string_scope.\n'
             'Definition checked_goal : ' + statement + ' := ' +
             sources.theorem_name + '.\n'
             'Print Assumptions checked_goal.\n')

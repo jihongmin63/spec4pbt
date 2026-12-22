@@ -566,7 +566,8 @@ class ReconstructionTests(unittest.TestCase):
         self.assertIn("forall st", initial.proof_modules[0].read_text())
         sources = reconstruct.emit_case(case, run, concrete_stable=True,
                                         replace_existing=True)
-        self.assertNotIn("forall st", sources.proof_modules[0].read_text())
+        # Cached callable dependencies must remain state-polymorphic on retry.
+        self.assertIn("forall st", sources.proof_modules[0].read_text())
         flags = ["-Q", str(EXISTING / "support"), "ALCoq",
                  "-Q", str(EXISTING / "spec"), "P4Spec",
                  "-Q", str(run / "proof"), "Replay"]

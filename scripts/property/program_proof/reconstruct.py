@@ -164,6 +164,12 @@ def emit_case(case: CaseBundle, run: Path, *, concrete_stable: bool = False,
     if fixture_goal and (not case.events or case.events[0].kind not in ('rel', 'func') or
                          case.events[0].target + '_eval' != case.goal.entry_relation):
         raise ValueError('fixture goal must match its root eval event')
+    metadata = json.loads(case.translation.metadata_path.read_text())
+    relations = {row['name']: row['constructors'] for row in metadata['relations']}
+    for event in case.events:
+        if any(re.search(r'@UnboundExternal\b', row)
+               for row in relations.get(event.target + '_eval', ())):
+            raise IncompleteProofError('unbound external callable: ' + event.target)
     out = run / 'proof'
     if replace_existing:
         if not out.is_dir():
@@ -183,8 +189,6 @@ def emit_case(case: CaseBundle, run: Path, *, concrete_stable: bool = False,
     children: dict[int, list[int]] = defaultdict(list)
     for event in events:
         children[event.parent].append(event.id)
-    metadata = json.loads(case.translation.metadata_path.read_text())
-    relations = {row['name']: row['constructors'] for row in metadata['relations']}
     branches = {(row['call'], row['id'], row['location']): row
                 for row in metadata['branches']}
     if len(branches) != len(metadata['branches']):
@@ -218,14 +222,27 @@ def emit_case(case: CaseBundle, run: Path, *, concrete_stable: bool = False,
     event_proof: dict[int, str | None] = {}
     manifest: list[dict] = []
 
-    def visit(event_id: int) -> str | None:
+    # Cached calls have no body trace. Preserve a state-polymorphic original
+    # lemma and its dependencies so a later cached call can reuse it even on a
+    # concrete retry at a different fresh state.
+    cached = {(event.target, event.args, event.outcome) for event in events
+              if event.kind.startswith('cache-hit')}
+    cache_general: set[int] = set()
+    for event in events:
+        if event.before == event.after and (
+                event.parent in cache_general or
+                (event.kind in ('rel', 'func') and
+                 (event.target, event.args, event.outcome) in cached)):
+            cache_general.add(event.id)
+
+    def emit_event(event_id: int) -> str | None:
         if event_id in event_proof:
             return event_proof[event_id]
         event = by_id[event_id]
         if event.kind.startswith('cache-hit'):
             event_proof[event_id] = None
             return None
-        dependencies = [visit(child) for child in children[event_id]
+        dependencies = [event_proof[child] for child in children[event_id]
                         if not by_id[child].kind.startswith('cache-hit')]
         dependencies = list(dict.fromkeys(name for name in dependencies if name))
         args = list(event.args)
@@ -240,7 +257,7 @@ def emit_case(case: CaseBundle, run: Path, *, concrete_stable: bool = False,
                 raise ValueError(f'branch missing: event {event_id}/{event.source}')
             args.append('{| path_name := ' + _quote(branch['id']) +
                         '; path_location := ' + _quote(branch['location']) + ' |}')
-        general = event.before == event.after and not concrete_stable
+        general = event.before == event.after and (not concrete_stable or event_id in cache_general)
         start = 'st' if general else _state(event.before)
         final = 'st' if general else _state(event.after)
         statement = relation + ' ' + ' '.join(map(_par,
@@ -255,13 +272,15 @@ def emit_case(case: CaseBundle, run: Path, *, concrete_stable: bool = False,
         tactic = ('first [' + ' | '.join('eapply ' + dependency
                   for dependency in dependencies) + ']') if dependencies else 'fail 0'
         steps = 'replay_' + target + ' ltac:(' + tactic + ').'
-        if event.outcome.startswith('Success '):
-            predicate = '(fun v => ' + relation + ' ' + ' '.join(map(_par,
-                args + [start, 'Success v', final])) + ')'
-            steps = ('eapply (replay_result_eq ' + predicate + '). { ' +
-                     steps + ' } reflexivity.')
         branch_children = [by_id[child] for child in children[event_id]
                            if by_id[child].kind in ('rule', 'clause')]
+        if event.outcome.startswith('Success ') or (
+                not branch_children and event.outcome.startswith('Error ')):
+            binder, result = ('v', 'Success v') if event.outcome.startswith('Success ') else ('e', 'Error e')
+            predicate = '(fun ' + binder + ' => ' + relation + ' ' + ' '.join(map(_par,
+                args + [start, result, final])) + ')'
+            steps = ('eapply (replay_result_eq ' + predicate + '). { ' +
+                     steps + ' } reflexivity.')
         if event.kind in ('rel', 'func') and branch_children:
             if target + '_eval_path' not in relations:
                 raise IncompleteProofError(f'branching callable has no path relation: {target}')
@@ -297,7 +316,19 @@ def emit_case(case: CaseBundle, run: Path, *, concrete_stable: bool = False,
                              target=target, kind=event.kind, children=dependencies))
         return name
 
-    root = visit(events[0].id)
+    # Push reversed children so their completed proofs enter memo in the same
+    # left-to-right order as the former recursive traversal.
+    pending = [(events[0].id, False)]
+    while pending:
+        event_id, ready = pending.pop()
+        if event_id in event_proof:
+            continue
+        if ready or by_id[event_id].kind.startswith('cache-hit'):
+            emit_event(event_id)
+        else:
+            pending.append((event_id, True))
+            pending.extend((child, False) for child in reversed(children[event_id]))
+    root = event_proof[events[0].id]
     if root is None or not proofs:
         raise ValueError('replay has no root proof')
     chunks: list[Path] = []
@@ -309,7 +340,7 @@ def emit_case(case: CaseBundle, run: Path, *, concrete_stable: bool = False,
         path.write_text(header + '\n'.join(proofs[offset:offset+1000]))
         chunks.append(path)
     goal = case.goal
-    if fixture_goal:
+    if fixture_goal or goal.outcome_kind != 'Success':
         imports = ''
         proof = 'eapply ' + root + '.'
     else:
@@ -333,10 +364,11 @@ def emit_case(case: CaseBundle, run: Path, *, concrete_stable: bool = False,
                    [paths_file.stem, dependency_file.stem])) + '.\n'
                + imports +
                'From Replay Require Import TraceData CaseData ' + chunks[-1].stem + '.\n'
+               'Open Scope string_scope.\n'
                'Theorem ' + goal.theorem_name + ' :\n ' + goal.entry_relation +
                (' ' + goal.input_term if goal.input_term else '') +
                ' (' + base_name + '_paths tt) None ' + _state(goal.initial_fresh) +
-               '\n (Success ' + goal.expected_term + ') ' + _state(goal.final_fresh) +
+               '\n ' + goal.outcome_term() + ' ' + _state(goal.final_fresh) +
                '.\nProof. ' + proof + ' Qed.\n'
                'Print Assumptions ' + goal.theorem_name + '.\n')
     final = out / 'ProgramProof.v'

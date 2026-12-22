@@ -44,12 +44,67 @@ let run root ctx =
   Hashtbl.add memo key name;name in
  let events=T.snapshot() in
  let table=Hashtbl.create 600000 and owners=Hashtbl.create 600000 in
+ let children=Hashtbl.create 100000 and supported_children=Hashtbl.create 100000 in
+ let callers=Hashtbl.create 100000 and sites=Hashtbl.create 100000 and causes=Hashtbl.create 100000 in
  let supported e=List.mem e.T.kind ["rel";"func";"rule";"clause";"cache-hit-func";"cache-hit-rel"] in
- List.iter(fun(e:T.event)->Hashtbl.add table e.id e;
+ let failing e=match e.T.result with T.Error _ | T.Exception _ -> true | _ -> false in
+ let add_child index parent e =
+   Hashtbl.replace index parent (e :: Option.value (Hashtbl.find_opt index parent) ~default:[]) in
+ List.iter(fun(e:T.event)->
+   Hashtbl.add table e.id e;
+   add_child children e.parent e;
    let owner=if e.parent=0 then 0 else let parent=Hashtbl.find table e.parent in
      if supported parent then parent.id else Hashtbl.find owners parent.id in
-   Hashtbl.add owners e.id owner)events;
- let rec caller e=if e.T.kind="rel" || e.kind="func" then e else caller(Hashtbl.find table e.parent) in
+   Hashtbl.add owners e.id owner;
+   if supported e then add_child supported_children owner e;
+   let call=if e.kind="rel" || e.kind="func" then e else
+     if e.parent=0 then e else Hashtbl.find callers e.parent in
+   Hashtbl.add callers e.id call)events;
+ let ordered index id=List.rev(Option.value(Hashtbl.find_opt index id)~default:[]) in
+ let caller e=Hashtbl.find callers e.T.id in
+ let declaration e=
+   let call=caller e in
+   Option.get(Context.find ctx ~namespace:(if call.kind="rel" then "rel" else "dec")call.name) in
+ let origin_site=function None->`Null | Some(kind,location)->`Assoc["kind",`String kind;"location",`String location] in
+ (* Reverse entry order is post-order for the properly nested recorder. A
+    successful/caught child never supplies a propagating error certificate. *)
+ List.iter(fun(e:T.event)->
+   let site=match e.origin_site with Some _ as site->site | None->
+     List.find_map(fun child->if failing child then Hashtbl.find_opt sites child.T.id |> Option.join else None)
+       (ordered children e.id) in
+   if failing e then Hashtbl.add sites e.id site;
+   if supported e && failing e then (
+     let child_cause=List.find_map(fun child->if failing child then Hashtbl.find_opt causes child.T.id else None)
+       (ordered supported_children e.id) in
+     let cause=match child_cause with
+     | Some fields -> ("propagated",`Bool true)::List.remove_assoc "propagated" fields
+     | None ->
+       let d=declaration e and call=caller e in
+       let common kind=["kind",`String kind;"origin_id",`Int e.id;
+         "origin_source",`String call.name;"origin_target",`String d.generated_name;"propagated",`Bool false] in
+       let successes=List.filter(fun child->
+         (child.T.kind="rule" || child.kind="clause") &&
+         match child.result with T.Success _ -> true | _ -> false)(ordered supported_children e.id) in
+       match e.kind,successes,e.exception_info,e.result with
+       | ("rel"|"func"),first::second::_,_,_ ->
+           let branch child=`Assoc["source",`String child.T.name;"location",`String child.location] in
+           common "Nondeterminism" @ ["first_branch",branch first;"second_branch",branch second]
+       | _,_,Some("ExternalRaised",payload,location,message),_ ->
+           common "ExternalRaised" @ ["payload",`String payload;"location",`String location;"message",`String message]
+       | _,_,Some("HostRaised",payload,location,message),_ ->
+           common "HostRaised" @ ["ocaml_payload",`String payload;"ocaml_location",`String location;
+             "ocaml_message",`String message;"origin_site",origin_site site;
+             "decl_location",`String(string_of_region d.location);"decl_kind",`String d.kind]
+       | _,_,_,T.Error leaves ->
+           common "InternalFailure" @ ["origin_site",origin_site site;
+             "leaves",`List(List.map(fun leaf->`Assoc["location",`String leaf.T.err_location;"message",`String leaf.err_message])leaves);
+             "decl_location",`String(string_of_region d.location)]
+       | _,_,_,T.Exception message ->
+           common "HostRaised" @ ["ocaml_payload",`String "Uncaught";"ocaml_location",`String "";
+             "ocaml_message",`String message;"origin_site",origin_site site;
+             "decl_location",`String(string_of_region d.location);"decl_kind",`String d.kind]
+       | _ -> assert false in
+     Hashtbl.add causes e.id cause)) (List.rev events);
  let rows=List.filter_map(fun(e:T.event)->if not(supported e)then None else
   let call=caller e in
   let d=Option.get(Context.find ctx ~namespace:(if call.kind="rel"then "rel"else "dec")call.name)in
@@ -63,11 +118,12 @@ let run root ctx =
   let out=match e.result with
     | T.Success vs -> "Success " ^ par(tuple(List.map2 enc output_types vs))
     | T.Unmatch -> "Unmatch"
-    | _ -> failwith("error replay needs structured cause certificate: " ^ e.name) in
+    | T.Error _ | T.Exception _ -> "Error" in
   let type_args=List.map typ call.types @ List.map(fun t->Emit_data.ops_expr(target_type t))call.types in
   Some(`Assoc["complete",`Bool e.complete;"id",`Int e.id;"parent",`Int(Hashtbl.find owners e.id);"kind",`String e.kind;
    "source",`String e.name;"location",`String e.location;"target",`String d.generated_name;
    "args",`List(List.map(fun x->`String x)(type_args@inputs));"outcome",`String out;
+   "cause",(match Hashtbl.find_opt causes e.id with None->`Null|Some fields->`Assoc fields);
    "before",`Int e.before;"after",`Int e.after]))events in
  let f=open_out(Filename.concat root "coq/TraceData.v")in output_string f(Buffer.contents b);close_out f;
  Yojson.Safe.to_file(Filename.concat root "replay-events.json")(`List rows);

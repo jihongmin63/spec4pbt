@@ -240,12 +240,13 @@ The older explicit Pre/Goal interface remains in `scripts/property/legacy.py`.
 ## Concrete P4 Program_ok proofs
 
 The eval API v2 proof workflow validates the unmodified P4 translation against a
-concrete input and expected IR, including the exact initial and final fresh state.
+concrete `Success`, `Unmatch`, or `Error case_error`, with exact initial and final fresh states.
+These derivations do not assert that successful results are impossible.
 Every accepted proof has closed assumptions and passes `coqchk Replay.GoalCheck`.
 Use one job for these commands:
 
 ```bash
-export JOBS=1
+export JOBS=1 OPAMJOBS=1 PYTHONDONTWRITEBYTECODE=1
 python3 -B -m scripts.property.program_proof prepare-translation
 # Set TRANS to the reported translation directory.
 python3 -B -m scripts.property.program_proof from-p4 --translation "$TRANS" \
@@ -259,12 +260,13 @@ python3 -B -m scripts.property.program_proof from-replay --translation "$TRANS" 
 compares independent baseline and recording executions, and reconstructs the Coq
 proof. `from-replay` checks sealed input and trace hashes before constructing a new
 proof. Evidence stays under `_opam-testing-theorems/checks/`; immutable compiled
-specifications are shared under `_opam-testing-theorems/program-proof-spec/<key>/`.
+specifications are shared under `_opam-testing-theorems/program-proof-spec/<key>/`,
+and native probes under `_opam-testing-theorems/program-proof-probe/<key>/`.
 
 Run `JOBS=1 python3 -B -m unittest -v scripts.tests.test_program_proof` for the
 regressions. `JOBS=1 python3 -B scripts/tests/program_proof_full.py --translation
-"$TRANS"` proves `basic_routing-bmv2.p4` (fresh 0 → 46) and `enum_alias.p4` (0 → 0).
-The full runner accepts `--basic-input` and `--include` for another corpus location.
+"$TRANS"` proves `basic_routing-bmv2.p4` (fresh 0 → 46), `enum_alias.p4` (0 → 0), and a real P4 rejection.
+The full runner accepts `--basic-input`, `--include`, and optional `--reject-input`.
 
 ## Translation and maintenance
 
