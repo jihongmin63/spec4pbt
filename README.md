@@ -237,6 +237,35 @@ with their matching evidence, or start a new context from `Property.spectec` as
 above. Do not pair an old `nat` Original with a current `N` translation.
 The older explicit Pre/Goal interface remains in `scripts/property/legacy.py`.
 
+## Concrete P4 Program_ok proofs
+
+The eval API v2 proof workflow validates the unmodified P4 translation against a
+concrete input and expected IR, including the exact initial and final fresh state.
+Every accepted proof has closed assumptions and passes `coqchk Replay.GoalCheck`.
+Use one job for these commands:
+
+```bash
+export JOBS=1
+python3 -B -m scripts.property.program_proof prepare-translation
+# Set TRANS to the reported translation directory.
+python3 -B -m scripts.property.program_proof from-p4 --translation "$TRANS" \
+  --input scripts/tests/fixtures/program_proof/constant.p4 --case constant
+# Set REPLAY to a collected case's evidence directory.
+python3 -B -m scripts.property.program_proof from-replay --translation "$TRANS" \
+  --replay-evidence "$REPLAY" --case replay
+```
+
+`from-p4` snapshots preprocessor dependencies (repeat `--include` in lookup order),
+compares independent baseline and recording executions, and reconstructs the Coq
+proof. `from-replay` checks sealed input and trace hashes before constructing a new
+proof. Evidence stays under `_opam-testing-theorems/checks/`; immutable compiled
+specifications are shared under `_opam-testing-theorems/program-proof-spec/<key>/`.
+
+Run `JOBS=1 python3 -B -m unittest -v scripts.tests.test_program_proof` for the
+regressions. `JOBS=1 python3 -B scripts/tests/program_proof_full.py --translation
+"$TRANS"` proves `basic_routing-bmv2.p4` (fresh 0 → 46) and `enum_alias.p4` (0 → 0).
+The full runner accepts `--basic-input` and `--include` for another corpus location.
+
 ## Translation and maintenance
 
 ```sh
