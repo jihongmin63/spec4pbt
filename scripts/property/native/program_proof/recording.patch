@@ -1,0 +1,155 @@
+--- a/p4spec/lib/interp/interp-al/interp.ml
++++ b/p4spec/lib/interp/interp-al/interp.ml
+@@ -45,6 +45,21 @@
+       cache_enabled := false;
+       Extern.Cache.cache_off ()
+   end
++
++  (* Observational wrapper: returns the original result and re-raises exceptions. *)
++  let traced ?(at=no_region) kind name types inputs pack thunk =
++    let token = Proof_trace.enter ~location:(string_of_region at) kind name types inputs (Interface.checkpoint ()) in
++    try
++      let result = thunk () in
++      let observed = match result with
++        | Ok value -> Proof_trace.Success (pack value)
++        | Unmatch _ -> Proof_trace.Unmatch
++        | Err _ -> Proof_trace.Error in
++      Proof_trace.leave token observed (Interface.checkpoint ()); result
++    with exn ->
++      Proof_trace.note_exception token exn;
++      Proof_trace.leave token (Proof_trace.Exception (Printexc.to_string exn)) (Interface.checkpoint ());
++      raise exn
+ 
+   (* Checkers *)
+ 
+@@ -350,6 +365,9 @@
+      Note that structs are invariant in SpecTec, so we do not need to check for subtyping *)
+ 
+   let rec eval_exp (ctx : Ctx.t) (exp : exp) : value backtrack =
++    traced "expr" (string_of_region exp.at ^ " " ^ Al.Print.string_of_exp exp)
++      [] [] (fun v -> [v]) (fun () -> eval_exp_untraced ctx exp)
++  and eval_exp_untraced (ctx : Ctx.t) (exp : exp) : value backtrack =
+     let typ_note = exp.note $ exp.at in
+     match exp.it with
+     | BoolE b -> eval_bool_exp typ_note b
+@@ -1084,6 +1102,7 @@
+     | DefA id ->
+         let* tparams, typs, typ = Ctx.find_func_signature ctx id in
+         let value_res = Value.Make.func id tparams typs typ in
++        if !(Proof_trace.enabled) then Hashtbl.replace Proof_trace.function_values value_res.note.vid (Ctx.trace_func_name ctx id);
+         Ok value_res
+ 
+   and eval_args (ctx : Ctx.t) (args : arg list) : value list backtrack =
+@@ -1097,7 +1116,8 @@
+   (* Premise evaluation *)
+ 
+   and eval_prem (ctx : Ctx.t) (prem : prem) : Ctx.t backtrack =
+-    eval_prem' ctx prem
++    traced "prem" (string_of_region prem.at ^ " " ^ Il.Print.string_of_prem prem)
++      [] [] (fun _ -> []) (fun () -> eval_prem' ctx prem)
+ 
+   and eval_prem' (ctx : Ctx.t) (prem : prem) : Ctx.t backtrack =
+     match prem.it with
+@@ -1302,6 +1322,10 @@
+ 
+   and invoke_rel ?(internal : bool = true) (ctx : Ctx.t) (id : id)
+       (values_input : value list) : value list backtrack =
++    traced "rel" id.it [] values_input (fun vs -> vs)
++      (fun () -> invoke_rel_untraced ~internal ctx id values_input)
++  and invoke_rel_untraced ?(internal : bool = true) (ctx : Ctx.t) (id : id)
++      (values_input : value list) : value list backtrack =
+     Hook.on_rel_enter id values_input;
+     let result =
+       let* rel = Ctx.find_rel ctx id in
+@@ -1315,7 +1339,8 @@
+       if !cache_enabled && not (is_extern_rel rel) then (
+         let cache_result = CCache.find !rel_cache (id.it, values_input) in
+         match cache_result with
+-        | Some values_output -> Ok values_output
++        | Some values_output ->
++          traced "cache-hit-rel" id.it [] values_input (fun vs -> vs) (fun () -> Ok values_output)
+         | None ->
+             let checkpoint_before = Interface.checkpoint () in
+             let extern_checkpoint_before = Extern.checkpoint () in
+@@ -1359,6 +1384,8 @@
+         (rulematch : rulematch) (id_rulepath : id) (prems : prem list)
+         (exps_output : exp list) : unit -> value list backtrack =
+      fun () ->
++      traced ~at:id_rulepath.at "rule" (id.it ^ "/" ^ _id_rulegroup.it ^ "/" ^ id_rulepath.it)
++        [] values_input (fun vs -> vs) (fun () ->
+       (* Create a subtrace for the rule path *)
+       let ctx_local = Ctx.localize ctx in
+       (* Try matching the rule *)
+@@ -1369,7 +1396,7 @@
+       let* ctx_local = eval_prems ctx_local (prems_input @ prems) in
+       (* Evaluate the output expressions *)
+       let* values_output = eval_exps ctx_local exps_output in
+-      Ok values_output
++      Ok values_output)
+     in
+     let do_backtrack_rulepath (ctx : Ctx.t) (id_rulegroup : id)
+         (rulematch : rulematch) (rulepath : rulepath) :
+@@ -1434,6 +1461,10 @@
+       values_input
+ 
+   and invoke_func ?(internal : bool = true) (ctx : Ctx.t) (id : id)
++      (targs : targ list) (values_input : value list) : value backtrack =
++    traced "func" (Ctx.trace_func_name ctx id) targs values_input (fun v -> [v])
++      (fun () -> invoke_func_untraced ~internal ctx id targs values_input)
++  and invoke_func_untraced ?(internal : bool = true) (ctx : Ctx.t) (id : id)
+       (targs : targ list) (values_input : value list) : value backtrack =
+     Hook.on_func_enter id values_input;
+     let result =
+@@ -1447,7 +1478,8 @@
+       then (
+         let cache_result = CCache.find !func_cache (id.it, values_input) in
+         match cache_result with
+-        | Some value_output -> Ok value_output
++        | Some value_output ->
++          traced "cache-hit-func" (Ctx.trace_func_name ctx id) targs values_input (fun v -> [v]) (fun () -> Ok value_output)
+         | None ->
+             let checkpoint_before = Interface.checkpoint () in
+             let extern_checkpoint_before = Extern.checkpoint () in
+@@ -1571,6 +1603,8 @@
+     let do_backtrack_clause_inner (ctx : Ctx.t) (_idx_clause : int)
+         (clause : clause) : unit -> value backtrack =
+      fun () ->
++      traced ~at:clause.at "clause" (Ctx.trace_func_name ctx id ^ ":" ^ string_of_int _idx_clause)
++        targs values_input (fun v -> [v]) (fun () ->
+       (* Create a subtrace for the clause *)
+       let ctx_local = Ctx.localize ctx in
+       (* Add type arguments to the context *)
+@@ -1595,7 +1629,7 @@
+       let* ctx_local = eval_prems ctx_local prems in
+       (* Evaluate the output expression *)
+       let* value_output = eval_exp ctx_local exp_output in
+-      Ok value_output
++      Ok value_output)
+     in
+     let do_backtrack_clause (ctx : Ctx.t) (idx_clause : int) (clause : clause) :
+         unit -> value backtrack =
+--- a/p4spec/lib/interp/interp-al/ctx.ml
++++ b/p4spec/lib/interp/interp-al/ctx.ml
+@@ -214,6 +214,14 @@
+         FTbl.find_opt fid ctx.global.ftbl
+         |> Option.map (fun func -> (Global, func))
+ 
++  (* Trace identity only: inspect bindings, never evaluate or mutate AL state. *)
++  let trace_func_name (ctx : t) (fid : FId.t) : string =
++    match find_func_opt ctx fid with
++    | None -> fid.it
++    | Some (_, func) ->
++      FTbl.T.fold (fun key value found -> if value == func then key.it else found)
++        ctx.global.ftbl fid.it
++
+   let find_func (ctx : t) (fid : FId.t) : (cursor * Func.t) backtrack =
+     match find_func_opt ctx fid with
+     | Some (cursor, func) -> Ok (cursor, func)
+@@ -238,6 +246,7 @@
+   (* Adders for values *)
+ 
+   let add_value (ctx : t) (var : Var.t) (value : Value.t) : t =
++    Proof_trace.binding (fst var).it value;
+     let venv = VEnv.add var value ctx.local.venv in
+     { ctx with local = { ctx.local with venv } }
+ 
