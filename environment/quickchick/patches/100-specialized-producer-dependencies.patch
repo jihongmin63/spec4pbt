@@ -1,0 +1,179 @@
+--- a/plugin/scheduleDerivation.ml.cppo
++++ b/plugin/scheduleDerivation.ml.cppo
+@@ -249,7 +249,13 @@
+    
+ let init_mode_memo = InductiveScheduleKeyMap.add (ty_ctr_of_string "Coq.Init.Logic.eq", [], D_Check, true) (ModeDone ((dec_eq_sched_phony, Checking), true, None)) InductiveScheduleKeyMap.empty
+ 
++(* Required closed data dictionaries discovered after generic substitution.
++   These are graph/requirement edges, never extra executable sampling steps. *)
++let late_producer_calls : (string, (rocq_type * derive_sort) list) Hashtbl.t = Hashtbl.create 16
++exception New_producer_dependency
++
+ let reset_mode_memo () =
++  Hashtbl.reset late_producer_calls;
+   GenericLib.clear_constrained_output_cache ();
+   Hashtbl.reset cardinality_counts;
+   Hashtbl.reset cardinality_shapes;
+@@ -266,6 +272,7 @@
+ (* Diagnostic scoring must not consume or leave behind entries from another
+    proof context. Normal derivation commands establish their own memo state. *)
+ let with_fresh_mode_memo f =
++  let old_late = Hashtbl.copy late_producer_calls in
+   let old_inductive = !mode_memo in
+   let old_stable = !stable_mode_entries in
+   let old_contextual = Hashtbl.copy contextual_derivations in
+@@ -274,6 +281,8 @@
+   let old_relations = !rocq_relation_memo in
+   Fun.protect
+     ~finally:(fun () ->
++      Hashtbl.reset late_producer_calls;
++      Hashtbl.iter (Hashtbl.replace late_producer_calls) old_late;
+       mode_memo := old_inductive;
+       stable_mode_entries := old_stable;
+       Hashtbl.reset contextual_derivations;
+@@ -303,7 +312,7 @@
+ let construct_ind_schd_name (ind_name, _argc, ois, ds, opt) =
+   schedule_name ind_name ois ds opt
+ 
+-let collect_all_used_inductive_schd_names ind_schd_name : string list * (((inductive_schedule * derive_sort * bool) * string list) StringMap.t ref)  = 
++let collect_all_used_inductive_schd_names ?(additional_roots=[]) ind_schd_name : string list * (((inductive_schedule * derive_sort * bool) * string list) StringMap.t ref)  = 
+   let inductive_dependency_map : ((inductive_schedule * derive_sort * bool) * string list) StringMap.t ref = ref StringMap.empty in
+   let rec collect_all_used_inductive_schd_names' (ind_schd_name : string) : string list =
+     Error.msg_debug (str ("Collecting inductive schedule: " ^ ind_schd_name) ++ fnl ());
+@@ -333,7 +342,10 @@
+       (match lookup_and_remove_inductive_schedule (DTyCtr (ind_name,[]), ois, ds, opt) false with
+       | None -> Error.msg_debug (str ("collect_all_used_inductive_schd_names: Could not find inductive schedule in mode_memo: " ^ ind_schd_name)); []
+       | Some (ind_schd, ds, opt) ->
+-        let dependents = List.concat_map extract_type_applications @@ inductive_schedule_dependents ind_schd in
++        let ordinary = inductive_schedule_dependents ind_schd in
++        let late = match Hashtbl.find_opt late_producer_calls ind_schd_name with
++          | None -> [] | Some calls -> List.map (fun (ty, sort) -> ty, [], sort, false) calls in
++        let dependents = List.concat_map extract_type_applications (ordinary @ late) in
+         let deduplicate_dependents = List.sort_uniq compare dependents in
+ 
+         let dependents_names = List.filter_map (fun ((ind, _, ois, ds, dep_opt) as dep) ->
+@@ -349,7 +361,8 @@
+         ind_schd_name :: dependents_names @ List.concat_map collect_all_used_inductive_schd_names' dependents_names)
+     end in
+ 
+-  (List.sort_uniq compare @@ collect_all_used_inductive_schd_names' ind_schd_name), inductive_dependency_map
++  (List.sort_uniq compare @@ List.concat_map collect_all_used_inductive_schd_names'
++    (ind_schd_name :: additional_roots)), inductive_dependency_map
+ 
+ module StringSet = Set.Make(String)
+ 
+@@ -365,6 +378,7 @@
+    reached: recursive call dictionaries depend on the final signatures. *)
+ let propagate_schedule_requirements components =
+   let open GenericLib in
++  let discovered_producer = ref false in
+   let all = ref (List.concat components) in
+   let same_requirement inputs a b =
+     (* Kernel conversion ignores bound-variable spelling. Comparing printed
+@@ -401,7 +415,8 @@
+             | None -> false in
+           let sort = if is_class "QuickChick.Classes.EnumSized" then Some D_Enum
+             else if is_class "QuickChick.Classes.GenSized" then Some D_Gen else None in
+-          let head, _ = EConstr.decompose_app sigma (EConstr.of_constr ty) in
++          let head, _ = EConstr.decompose_app sigma
++            (Reductionops.whd_all env sigma (EConstr.of_constr ty)) in
+           (match sort, EConstr.kind sigma head with
+            | Some sort, Constr.Ind (ind, _) ->
+              List.exists (fun ((n,_,_,_,_), _, _) ->
+@@ -411,6 +426,36 @@
+                 | Some (Names.GlobRef.IndRef i) -> Names.Ind.CanOrd.equal i ind
+                 | _ -> false)) !all
+            | _ -> false)
++        | _ -> false in
++      let require_closed_producer env sigma goal =
++        let goal = Reductionops.nf_betaiotazeta env sigma goal in
++        let sort = match Typeclasses.dest_class_app env sigma goal with
++          | exception _ -> None
++          | ((cls, _), [ty]) ->
++            let is_class path = Names.GlobRef.CanOrd.equal cls.Typeclasses.cl_impl
++              (Nametab.locate (Libnames.qualid_of_string path)) in
++            let producer = if is_class "QuickChick.Classes.GenSized" then Some D_Gen
++              else if is_class "QuickChick.Classes.EnumSized" then Some D_Enum else None in
++            Option.map (fun sort -> sort, EConstr.of_constr ty) producer
++          | _ -> None in
++        match sort with
++        | Some (sort, ty) when closed_type sigma ty ->
++          let ty = Reductionops.whd_all env sigma ty in
++          (match parse_dependent_type (EConstr.to_constr sigma ty) with
++          | None -> false
++          | Some ty ->
++            let calls = Option.default [] (Hashtbl.find_opt late_producer_calls name) in
++            if List.exists (fun (other, ds) -> ds = sort &&
++              same_requirement inputs (product_free_rocq_type_to_mexp other)
++                (product_free_rocq_type_to_mexp ty)) calls then true else begin
++              (* Use the existing data derivation path only for the exact
++                 missing class application. Supplied dictionaries have already
++                 resolved above and never enter this discovery path. *)
++              ignore (best_inductive_schedule_from_instance ty [] sort false);
++              Hashtbl.replace late_producer_calls name (calls @ [ty, sort]);
++              discovered_producer := true;
++              true
++            end)
+         | _ -> false in
+       let from_dependency relation outputs sort constrained =
+         let existing = from_obligation relation outputs sort constrained in
+@@ -435,7 +480,8 @@
+                 (List.concat_map obligation_variables input_args) [] sort expression in
+               match instance_requirements ~allow_root:true env sigma goal names with
+               | Some needed -> needed
+-              | None when derived_in_component env sigma goal || plan_closed_equality_requirement env sigma goal -> []
++              | None when require_closed_producer env sigma goal ||
++                  derived_in_component env sigma goal || plan_closed_equality_requirement env sigma goal -> []
+               | None -> CErrors.user_err (str ("QuickChick cannot propagate a dependency requirement into " ^ name ^ ": ") ++ Printer.pr_econstr_env env sigma goal))
+               (List.concat_map snd requirements))
+         | _ -> existing in
+@@ -446,10 +492,15 @@
+           from_dependency relation (List.map fst outputs) (producer_sort_to_derive_sort ps) true
+         | S_Check (SrcNonrec relation, _) -> from_dependency relation [] D_Check true
+         | _ -> [] in
+-      List.fold_left add [] (List.concat_map (fun ((steps,_),_,binders,_,_) ->
++      let ordinary = List.concat_map (fun ((steps,_),_,binders,_,_) ->
+         let binders = List.filter (fun (v, _) -> not (List.mem_assoc v inputs)) binders in
+         with_schedule_inputs ~abstract_inputs:inputs (inputs @ binders) (fun () ->
+-          List.concat_map step_requirements steps)) (base @ recursive))) in
++          List.concat_map step_requirements steps)) (base @ recursive) in
++      let late = match Hashtbl.find_opt late_producer_calls name with
++        | None -> []
++        | Some calls -> List.concat_map (fun (ty, sort) ->
++            from_dependency ty [] sort false) calls in
++      List.fold_left add [] (ordinary @ late)) in
+   let rec fixed_point () =
+     let changed = ref false in
+     let updated = List.map (fun (((name, inputs, previous, base, recursive), ds, constrained) as entry) ->
+@@ -460,14 +511,16 @@
+       if List.length needed <> List.length old then changed := true;
+       let requirements = if needed = [] then [] else [var_of_string "requirement", needed] in
+       (name, inputs, requirements, base, recursive), ds, constrained) !all in
++    if !discovered_producer then raise New_producer_dependency;
+     all := updated;
+     if !changed then fixed_point () in
+   fixed_point ();
+   List.map (List.map (fun ((name,_,_,_,_),_,_) ->
+     List.find (fun ((n,_,_,_,_),_,_) -> name = n) !all)) components
+ 
+-let tarjan_schedules_by_name (schedules : string list) inductive_dependency_map
++let rec tarjan_schedules_by_name (schedules : string list) inductive_dependency_map
+     : (inductive_schedule * derive_sort * bool) list list =
++  try
+   let index = ref 0 in
+   let stack = ref [] in
+   let components = ref [] in
+@@ -550,6 +603,13 @@
+          | None -> ModeDone ((schedule, Checking), false, None) in
+        mode_memo := InductiveScheduleKeyMap.add (ind, outputs, ds, constrained) entry !mode_memo)) components;
+      components)
++  with New_producer_dependency ->
++    complete_stable_closures ();
++    (match schedules with
++    | [] -> assert false
++    | root :: additional_roots ->
++      let names, graph = collect_all_used_inductive_schd_names ~additional_roots root in
++      tarjan_schedules_by_name names graph)
+ 
+ module VarSet = Set.Make(struct type t = var let compare = compare end)
+   

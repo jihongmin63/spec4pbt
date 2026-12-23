@@ -1,0 +1,11 @@
+--- a/plugin/scheduleDerivation.ml.cppo
++++ b/plugin/scheduleDerivation.ml.cppo
+@@ -1134,7 +1134,7 @@
+               | _ -> ()); true
+             end else false) (Environ.named_context env) in
+           if not (List.exists (fun id -> Names.Id.Set.mem id !needed) recursive_ids) then None else begin
+-            DerivedCompleteness.recursive_provider_boundary ();
++            DerivedCompleteness.recursive_provider_family ();
+             let closed = List.fold_left (fun body declaration ->
+               Term.mkNamedLambda_or_LetIn declaration body) proof used in
+             let expression = match parse_dependent_type closed with

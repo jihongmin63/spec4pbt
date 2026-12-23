@@ -1,0 +1,67 @@
+--- a/plugin/scheduleContext.ml.cppo
++++ b/plugin/scheduleContext.ml.cppo
+@@ -462,12 +462,27 @@
+ (* Dec_Eq types to declare before the next definitions, in order. *)
+ let pending_dec_eq : (string * EConstr.t) list ref = ref []
+ let dec_eq_plans : (string, EConstr.t list option) Hashtbl.t = Hashtbl.create 8
++(* Typed declaration requests outlive their elaborating evar maps. Retain
++   only their normalized universes and transitive constraints, not a caller's
++   full proof context. *)
++let dec_eq_request_contexts : (string, Univ.ContextSet.t) Hashtbl.t = Hashtbl.create 8
++
++let dec_eq_request_sigma key sigma =
++  match Hashtbl.find_opt dec_eq_request_contexts key with
++  | None -> sigma
++  | Some context ->
++    let levels = Univ.Level.Set.diff (Univ.ContextSet.levels context)
++      (UGraph.domain (Evd.universes sigma)) in
++    let context = Univ.ContextSet.add_constraints (Univ.ContextSet.constraints context)
++      (Univ.ContextSet.of_set levels) in
++    Compat.merge_context_set sigma context
+ (* Positive construction knowledge only: no rolled-back proof/reference escapes.
+    Entries have no universe binders/constraints, parameters or section data. *)
+ let native_eq_closed_families : (string, unit) Hashtbl.t = Hashtbl.create 16
+ 
+ let reset_derived_instances () =
+   Hashtbl.reset reported_instances; Hashtbl.reset dec_eq_plans;
++  Hashtbl.reset dec_eq_request_contexts;
+   Hashtbl.reset native_eq_closed_families; pending_dec_eq := []
+ 
+ let dec_eq_class () = Nametab.global_of_path
+@@ -720,6 +735,15 @@
+         if Sys.getenv_opt "QC_SCHEDULE_PROFILE" = Some "1" then
+           Feedback.msg_notice (str ("[qc-equality-begin] type=" ^ key));
+         let plan = dec_eq_plan env sigma [] ty in
++        let sigma = Evd.nf_univ_variables sigma in
++        let plan = Option.map (List.map (Evarutil.nf_evar sigma)) plan in
++        List.iter (fun ty ->
++          let request_key = type_key env sigma ty in
++          if not (Hashtbl.mem dec_eq_request_contexts request_key) then begin
++            let _,levels = EConstr.universes_of_constr sigma ty in
++            let scoped = Evd.restrict_universe_context sigma levels in
++            Hashtbl.add dec_eq_request_contexts request_key (Evd.universe_context_set scoped)
++          end) (Option.default [] plan);
+         Hashtbl.replace dec_eq_plans key plan;
+         (if Sys.getenv_opt "QC_SCHEDULE_PROFILE" = Some "1" then
+           Feedback.msg_notice (str (Printf.sprintf
+--- a/plugin/scheduleDerivation.ml.cppo
++++ b/plugin/scheduleDerivation.ml.cppo
+@@ -830,7 +830,7 @@
+         | _ -> ())) (base @ recursive))) components;
+   List.iter (fun (key, ty) ->
+     let env = schedule_env () in
+-    let sigma = schedule_sigma env in
++    let sigma = dec_eq_request_sigma key (schedule_sigma env) in
+     let base = String.map (fun c -> if Char.code c < 128 && (c = '_' || ('a' <= c && c <= 'z') ||
+       ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9')) then c else '_') key in
+     let rec fresh i = let id = Names.Id.of_string ("qc_Dec_Eq_" ^ base ^ (if i = 0 then "" else string_of_int i)) in
+@@ -842,7 +842,8 @@
+     let body = if dec_eq_derivable env sigma ty then body else begin
+       native_eq_prepare ty;
+       let env = Global.env () in
+-      let sigma, cls = Evd.fresh_global env (Evd.from_env env) (dec_eq_class ()) in
++      let sigma = dec_eq_request_sigma key (schedule_sigma env) in
++      let sigma, cls = Evd.fresh_global env sigma (dec_eq_class ()) in
+       match resolve_schedule_obligation env sigma (EConstr.mkApp (cls, [|ty|])) with
+       | Some (sigma, proof) -> Compat.extern_constr env sigma proof
+       | None -> CErrors.user_err (str "Native Dec_Eq dictionary did not resolve after declaration")

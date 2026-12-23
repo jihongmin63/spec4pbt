@@ -1,0 +1,13 @@
+--- a/plugin/quickChick.mlg.cppo
++++ b/plugin/quickChick.mlg.cppo
+@@ -275,6 +275,10 @@
+        (* The command is just dune build *)
+        Printf.sprintf "cd %s && dune build --root=. --display=quiet > build.log 2> build.err" dir
+   in
++  (* ocamlopt recurses once per extracted definition, so a large derived
++     generator exceeds the usual 8 MB soft limit. Raise it for this compilation
++     only, never beyond the inherited hard limit. *)
++  let exec_command = "{ ulimit -S -s \"$(ulimit -H -s)\"; } 2> /dev/null; " ^ exec_command in
+   (* Overwrite execn in case of dune *)
+   let execn =
+     let (</>) = Filename.concat in

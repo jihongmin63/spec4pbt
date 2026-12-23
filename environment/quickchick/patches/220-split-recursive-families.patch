@@ -1,0 +1,141 @@
+--- a/plugin/scheduleDerivation.ml.cppo
++++ b/plugin/scheduleDerivation.ml.cppo
+@@ -673,6 +673,10 @@
+   let declare name =
+     let evd, (body, impargs) = Constrintern.interp_constr_evars_impls env evd c in
+     let body = inline_schedule_definitions evd body in
++    let body = DerivedSoundness.share_literals env evd body ~declared:(fun name reference ->
++      match !proof_definitions with
++      | None -> ()
++      | Some (definitions, _) -> definitions := (name, reference) :: !definitions) in
+     let cinfo = Declare.CInfo.make ~name ~typ:None
+       ?impargs:(if implicit_binders then Some impargs else None) () in
+     let info = Declare.Info.make ~poly:(definition_poly ()) () in
+@@ -1320,7 +1324,106 @@
+   let remember name = match !proof_definitions with
+     | None -> ()
+     | Some (definitions, _) -> definitions := (name, Nametab.locate (Libnames.qualid_of_ident name)) :: !definitions in
+-  let declare_raw arms =
++  (* Keep the rule bodies of a large family outside its recursive block.
++     Unfolding one recursive call otherwise copies, and compares, the rules of
++     every member. The family is elaborated as a whole, so its universe levels
++     agree, and is then split: each body becomes an ordinary constant that takes
++     the members it calls, already applied to the predecessor fuel. *)
++  let declare_split arms =
++    let open Constr in
++    let env = schedule_env () in
++    let sigma = ref (schedule_sigma env) in
++    let relevant id = Context.make_annot id Sorts.Relevant in
++    let members = List.map (fun (name,_,_,_) -> raw (var_to_string name)) arms in
++    let types = List.map (fun (name,binders,_,ds) ->
++      let state,ty = Constrintern.interp_type_evars env !sigma
++        (Constrexpr_ops.mkProdCN (List.map (binder ds) binders)
++          (render ds (List.assoc (var_to_string name) declared_result_types))) in
++      sigma := state; ty) arms in
++    let inner = List.fold_left2 (fun inner id ty -> EConstr.push_named
++      (Context.Named.Declaration.LocalAssum (Context.make_annot id EConstr.ERelevance.relevant,ty)) inner) env members types in
++    let bodies = List.map2 (fun (_,binders,body,ds) ty ->
++      let state,body = Constrintern.interp_casted_constr_evars inner !sigma
++        (Constrexpr_ops.mkLambdaCN (List.map (binder ds) binders) (render ds body)) ty in
++      sigma := state; body) arms types in
++    sigma := Evd.minimize_universes !sigma;
++    let bodies = List.map (EConstr.to_constr !sigma) bodies and types = List.map (EConstr.to_constr !sigma) types in
++    (* Publish only the levels that occur in the family. *)
++    let levels = List.fold_left (fun levels term -> Univ.Level.Set.union levels
++      (Vars.universes_of_constr term)) Univ.Level.Set.empty (bodies @ types) in
++    sigma := Evd.restrict_universe_context !sigma levels;
++    Global.push_context_set (Evd.universe_context_set !sigma);
++    let declare name body ty =
++      let env = Global.env () in
++      let info = Declare.Info.make ~poly:false () in
++      let cinfo = Declare.CInfo.make ~name ~typ:(Some (EConstr.of_constr ty)) () in
++      ignore (Declare.declare_definition ~info ~cinfo ~opaque:false ~body:(EConstr.of_constr body) (Evd.from_env env));
++      remember name in
++    let avoid = ref (List.fold_left (fun ids id -> Names.Id.Set.add id ids)
++      (Environ.ids_of_named_context_val (Environ.named_context_val env)) members) in
++    let local name =
++      let base = match name with Names.Name id -> id | Names.Anonymous -> var_of_string "input" in
++      let id = Namegen.next_ident_away base !avoid in avoid := Names.Id.Set.add id !avoid; id in
++    let abstract variables body = List.fold_right (fun (id,ty) body ->
++      Term.mkNamedLambda (relevant id) ty body) variables body in
++    let quantify variables body = List.fold_right (fun (id,ty) body ->
++      Term.mkNamedProd (relevant id) ty body) variables body in
++    let signatures = List.map2 (fun id ty -> match kind ty with
++      | Prod (_,_,body) when Vars.noccurn 1 body -> id,Vars.lift (-1) body
++      | _ -> CErrors.anomaly (str "Expected fuel as the first argument")) members types in
++    let split (name,binders,_,_) body ty =
++      let rec enter variables count body ty = if count = 0 then List.rev variables,body,ty else
++        match kind body,kind ty with
++        | Lambda (na,domain,body),Prod (_,_,ty) ->
++          let id = local na.Context.binder_name in
++          enter ((id,domain)::variables) (count-1) (Vars.subst1 (mkVar id) body) (Vars.subst1 (mkVar id) ty)
++        | _ -> CErrors.anomaly (str "Expected the arguments of a recursive schedule") in
++      let variables,body,result = enter [] (List.length binders) body ty in
++      let inputs = List.tl variables in
++      let constant suffix fuel branch =
++        let used = ref Names.Id.Set.empty in
++        let rec at_predecessor term = match kind term with
++          | App (f,arguments) when isVar f && List.mem_assoc (destVar f) signatures && equal arguments.(0) (mkVar fuel) ->
++            used := Names.Id.Set.add (destVar f) !used;
++            mkApp (f,Array.map at_predecessor (Array.sub arguments 1 (Array.length arguments - 1)))
++          | Var id when Names.Id.equal id fuel -> used := Names.Id.Set.add id !used; term
++          | Var id when List.mem_assoc id signatures ->
++            CErrors.anomaly (str "Expected recursive schedule calls at the predecessor fuel")
++          | _ -> Constr.map at_predecessor term in
++        let branch = at_predecessor branch in
++        let called = List.filter (fun (id,_) -> Names.Id.Set.mem id !used) signatures in
++        let fuel_argument = if Names.Id.Set.mem fuel !used then [fuel,snd (List.hd variables)] else [] in
++        let parameters = called @ fuel_argument @ inputs in
++        let constant = fresh_name (schedule_declaration_base (var_to_string name) ^ suffix) in
++        let branch = EConstr.to_constr !sigma (DerivedSoundness.share_literals (Global.env ()) !sigma
++          (EConstr.of_constr branch) ~declared:(fun name _ -> remember name)) in
++        declare constant (abstract parameters branch) (quantify parameters result);
++        let constant = Nametab.locate_constant (Libnames.qualid_of_ident constant) in
++        DerivedSoundness.register_raw_body constant;
++        mkApp (UnsafeMonomorphic.mkConst constant,Array.of_list (
++          List.map (fun (id,_) -> mkApp (mkVar id,[|mkVar fuel|])) called @
++          List.map (fun (id,_) -> mkVar id) (fuel_argument @ inputs))) in
++      let fuel = fst (List.hd variables) in
++      let body = match kind body with
++        | Case (ci,u,parameters,predicate,iv,scrutinee,[|[||],base;[|predecessor|],rules|]) when equal scrutinee (mkVar fuel) ->
++          let previous = local predecessor.Context.binder_name in
++          let base = constant "_base" fuel base in
++          let rules = constant "_rules" previous (Vars.subst1 (mkVar previous) rules) in
++          mkCase (ci,u,parameters,predicate,iv,scrutinee,
++            [|[||],base;[|predecessor|],Vars.subst_vars [previous] rules|])
++        | _ -> CErrors.anomaly (str "Expected a fuel match in a recursive schedule body") in
++      Vars.subst_vars (List.rev members) (abstract variables body) in
++    let rec map3 f xs ys zs = match xs,ys,zs with
++      | x::xs,y::ys,z::zs -> let value = f x y z in value :: map3 f xs ys zs | _ -> [] in
++    let bodies = Array.of_list (map3 split arms bodies types) in
++    let block = Array.of_list (List.map (fun id -> relevant (Names.Name id)) members),Array.of_list types,bodies in
++    List.iteri (fun index (id,ty) ->
++      declare id (mkFix ((Array.make (Array.length bodies) 0,index),block)) ty) (List.combine members types) in
++  let split_threshold = 8 in
++  let declare_raw rules arms =
++    (* Tactic preparation moves every declaration into the proof's context. *)
++    let moved = !proof_definitions <> None && !collect_definition_universes in
++    if rules >= split_threshold && not moved && !schedule_locals = [] && not (Compat.current_poly ()) then declare_split arms else
+     let orders, declarations = List.split (List.map (fun (name, binders, body, ds) ->
+       let name' = raw (var_to_string name) in
+       let order = Some (CAst.make (Constrexpr.CStructRec (CAst.make fuel_var))) in
+@@ -1356,7 +1459,10 @@
+           render ds (List.assoc (var_to_string name) declared_result_types)))) in
+         let body = render ds (MFun (List.map (fun (v,t) -> PVar v, Some t) binders, body)) in
+         define body (raw (var_to_string name)) (Global.env ()) (Evd.from_env (Global.env ()))
+-    | _ -> declare_raw arms);
++    | _ ->
++      let rules = List.fold_left (fun count ((_,_,_,base,recursive),_,_) ->
++        count + List.length base + List.length recursive) 0 component in
++      declare_raw rules arms);
+     List.iter (fun (name, binders, _, ds) ->
+       let n = var_to_string name in
+       let args = List.filteri (fun i _ -> i >= 3) binders in
+@@ -1403,6 +1509,7 @@
+     | Some (idx, rs) ->
+       reset_mode_memo ();
+       reset_derived_instances ();
++      DerivedSoundness.reset_literals ();
+       inductive_set := inductive_set_init;
+       rocq_relation_memo := TyCtrMap.empty;
+       (* inductive_dependency_map := StringMap.empty; *)

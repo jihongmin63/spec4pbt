@@ -1,0 +1,665 @@
+--- a/plugin/compat.ml.cppo
++++ b/plugin/compat.ml.cppo
+@@ -153,6 +153,20 @@
+   Glob_term.UAnonymous {rigid = true}
+ #endif
+ 
++let set_sort =
++#if COQ_VERSION >= (8, 20, 0)
++  Constrexpr_ops.expr_Set_sort
++#else
++  Glob_term.UNamed [Constrexpr.CSet, 0]
++#endif
++
++let prop_sort =
++#if COQ_VERSION >= (8, 20, 0)
++  Constrexpr_ops.expr_Prop_sort
++#else
++  Glob_term.UNamed [Constrexpr.CProp, 0]
++#endif
++
+ (* A fixpoint body without a recursion annotation; 8.20 added its relevance. *)
+ let fix_expr lid binders typ body : fix_expr =
+ #if COQ_VERSION >= (8, 20, 0)
+--- a/plugin/compat.mli.cppo
++++ b/plugin/compat.mli.cppo
+@@ -23,6 +23,8 @@
+   Sorts.relevance
+ #endif
+ val type_sort : sort_expr
++val set_sort : sort_expr
++val prop_sort : sort_expr
+ val fix_expr : Names.lident -> local_binder_expr list -> constr_expr -> constr_expr -> fix_expr
+ val replace_vars : Evd.evar_map -> (Names.Id.t * EConstr.t) list -> EConstr.t -> EConstr.t
+ val mkConst : Names.Constant.t -> Constr.t
+--- a/plugin/genericLib.mli
++++ b/plugin/genericLib.mli
+@@ -75,7 +75,7 @@
+    This tuple is a wrapper around coq internals. *)
+ type rocq_relation
+   = ty_ctr        (* The name of the relation (e.g. IsSorted) *)
+-  * ty_param list (* The list of type parameters (e.g. "t" in IsSorted) *)
++  * (ty_param * rocq_constr) list (* Leading uniform sort parameters and exact sorts. *)
+   * rocq_ctr list (* A list of constructors. Each constructor is a pair (name, type) *)
+   * rocq_constr   (* The type of the overall relation (e.g. "list t -> Prop") *)
+ val rocq_relation_to_string : rocq_relation -> string
+--- a/plugin/mergeTypes.ml.cppo
++++ b/plugin/mergeTypes.ml.cppo
+@@ -429,6 +429,9 @@
+   * rocq_ctr list (* A list of constructors. Each constructor is a pair (name, type) *)
+   * rocq_constr (* The type of the overall relation (e.g. "list t -> Prop") *)
+ 
++let as_rocq_relation (name, params, ctrs, typ) =
++  name, List.map (fun p -> p, DTyCtr (ty_ctr_of_string "Type", [])) params, ctrs, typ
++
+ let extract_relation ind : relation * int =
+   match ind with 
+ #if COQ_VERSION >= (8, 20, 0)
+@@ -450,7 +453,10 @@
+     let param_pos = find (function | ({CAst.v = CRef (id,_) ; _} , _) -> qualid_basename id = id1) args1 in
+     match ind_reference_to_unparameterized_relation p1 with
+     | Some dt -> msg_debug (str (rocq_relation_to_string dt) ++ fnl());
+-        dt , param_pos (* - num_named_params *)
++        let name, params, ctrs, typ = dt in
++        if List.exists (fun (_, sort) -> sort <> DTyCtr (ty_ctr_of_string "Type", [])) params then
++          CErrors.user_err (str "Merge currently requires uniform Type parameters.");
++        (name, List.map fst params, ctrs, typ), param_pos (* - num_named_params *)
+     | None -> failwith "Not supported type"
+ 
+ let extract_tyctr ind : ty_ctr =
+@@ -532,7 +538,7 @@
+ let merge ind1 ind2 ind = 
+   let rel1, param_pos1 = extract_relation ind1 in
+   msg_debug (str "------------ First relation inputted: --------------------");
+-  msg_debug (str (rocq_relation_to_string rel1));
++  msg_debug (str (rocq_relation_to_string (as_rocq_relation rel1)));
+   msg_debug (str "--------------------------------");
+   let rel2, param_pos2 = extract_relation ind2 in
+   let rel1', params1 = removeTypeParameters rel1 in
+@@ -553,9 +559,9 @@
+   (* BUG TO STILL FIX: if P = Q, then they have the same name. Instead, I should probably keep
+   the parameters in from the beggining and let them get subbed with everything else??? *)
+   msg_debug (str "------------ Relation to be outputted: --------------------");
+-  msg_debug (str (rocq_relation_to_string rel));
++  msg_debug (str (rocq_relation_to_string (as_rocq_relation rel)));
+   msg_debug (str "--------------------------------");
+-  define_new_inductive rel
++  define_new_inductive (as_rocq_relation rel)
+ 
+ (* P : c1 es | .... => P_ : c1_ es* .... *)
+ let renamer (ty_ctr, ty_params, ctrs, typ) : rocq_relation =
+@@ -589,7 +595,7 @@
+   
+ let merge_test ind =
+   let rel, param = extract_relation ind in
+-  define_new_inductive (renamer rel)
++  define_new_inductive (renamer (as_rocq_relation rel))
+     
+ (*
+ 
+--- a/plugin/publicDerive.ml.cppo
++++ b/plugin/publicDerive.ml.cppo
+@@ -295,6 +295,14 @@
+ 
+ let derive_dependent ~mode expression =
+   let ind, outputs, reorder = dependent_target ~mode expression in
++  if Sys.getenv_opt "QC_PARSE_ONLY" = Some "1" then begin
++    let started = Sys.time () in
++    match GenericLib.ind_reference_to_rocq_relations ind with
++    | None -> CErrors.user_err (Pp.str "QuickChick parse-only expected an inductive relation")
++    | Some (_, relations) -> Feedback.msg_notice (Pp.str (Printf.sprintf
++        "[qc-parse-only] packets=%d cpu_seconds=%.6f" (List.length relations) (Sys.time () -. started)))
++  end else begin
+   publish ~mode ~constrained:true
+     (ScheduleDerivation.compile_public ~mode ~outputs ~constrained:true ~all_mutual:false ind);
+   Option.iter (publish_reordered ~mode) reorder
++  end
+--- a/plugin/relationInfo.ml.cppo
++++ b/plugin/relationInfo.ml.cppo
+@@ -81,7 +81,7 @@
+ 
+ let rec extract_names_rocq_constr (dt : rocq_constr) : ty_ctr list =
+   match dt with
+-  | DProd ((_, DTyCtr (c, _)), ty2) when c = ty_ctr_of_string "Type" -> extract_names_rocq_constr ty2
++  | DProd ((_, DTyCtr (c, _)), ty2) when c = ty_ctr_of_string "Type" || c = ty_ctr_of_string "Set" || c = ty_ctr_of_string "Prop" -> extract_names_rocq_constr ty2
+   | DProd ((_, DTyCtr (c,_)), ty2) -> 
+     if is_inductive' c then
+       c :: extract_names_rocq_constr ty2
+--- a/plugin/rocqRelation.ml.cppo
++++ b/plugin/rocqRelation.ml.cppo
+@@ -1,7 +1,6 @@
+ (* Names, the rocq_constr view of Coq terms, and reading inductive relations
+    into it, including Merge's declaration of a relation. *)
+ open Pp
+-open Error
+ 
+ (* Keep printer and module-path APIs aligned with RocqExpr. *)
+ let pr_constr_expr env sigma c =
+@@ -287,13 +286,13 @@
+    This tuple is a wrapper around coq internals. *)
+ type rocq_relation
+   = ty_ctr        (* The name of the relation (e.g. IsSorted) *)
+-  * ty_param list (* The list of type parameters (e.g. "t" in IsSorted) *)
++  * (ty_param * rocq_constr) list (* Leading uniform sort parameters and exact sorts. *)
+   * rocq_ctr list (* A list of constructors. Each constructor is a pair (name, type) *)
+   * rocq_constr   (* The type of the overall relation (e.g. "list t -> Prop") *)
+ 
+ let rocq_relation_to_string (ty_ctr, ty_params, ctrs, rc) = 
+   Printf.sprintf "%s %s :=\n%s\n%s" (ty_ctr_to_string ty_ctr) 
+-                                    (String.concat " "  (List.map ty_param_to_string ty_params))
++                                    (String.concat " "  (List.map (fun (p, _) -> ty_param_to_string p) ty_params))
+                                     (String.concat "\n" (List.map rocq_ctr_to_string  ctrs))
+                                     (rocq_constr_to_string rc)
+ 
+@@ -308,16 +307,53 @@
+   | Constr.Sort s -> not (Sorts.is_prop s || Sorts.is_sprop s || Sorts.is_set s)
+   | _ -> false
+ 
+-let dep_parse_type_params arity_ctxt =
+-  let param_names =
+-    foldM (fun acc decl -> 
+-           match Context.Rel.Declaration.get_name decl with
+-           | Names.Name id -> 
+-              (* Actual parameters are named of type Type with some universe *)
+-              if is_type_sort (Context.Rel.Declaration.get_type decl) then Some (id :: acc) else Some acc
+-           | _ -> (* Ignore *) Some acc
+-          ) (Some []) arity_ctxt in
+-  param_names
++let is_type_or_set_sort c = is_type_sort c || Constr.is_Set c
++
++(* Remove local definitions before counting telescope binders. Beta/zeta are
++   purely syntactic here; retain constants and all universe instances. *)
++let rec normalize_binders t = match Constr.kind t with
++  | Constr.LetIn (_, value, _, body) -> normalize_binders (Vars.subst1 value body)
++  | Constr.Cast (body, _, _) -> normalize_binders body
++  | _ -> Constr.map normalize_binders t
++
++(* The IR uses identifiers rather than de Bruijn indices. Give each telescope
++   binder a distinct name before splitting its types and conclusion. Free named
++   variables belong to the named context and must never be captured either. *)
++let named_context_ids env =
++  List.map Context.Named.Declaration.get_id (Environ.named_context env)
++
++let fresh_binder_name used prefix =
++  let rec fresh () =
++    let id = make_up_name_str prefix in
++    if Names.Id.Set.mem id !used then fresh ()
++    else (used := Names.Id.Set.add id !used; id) in
++  fresh ()
++
++let name_telescope reserved term =
++  let used = ref (Names.Id.Set.of_list reserved) in
++  let rec aux term = match Constr.kind term with
++    | Constr.Prod (annot, ty, body) when annot.Context.binder_name = Names.Anonymous ->
++        (* Preserve unnamed premises as DArrow, rather than introducing a
++           generated proof-valued output into source-order scheduling. *)
++        Constr.mkProd (annot, ty, aux body)
++    | Constr.Prod (annot, ty, body) ->
++        let id = match annot.Context.binder_name with
++          | Names.Name id when not (Names.Id.Set.mem id !used) ->
++              used := Names.Id.Set.add id !used; id
++          | _ -> fresh_binder_name used "qc_binder" in
++        Constr.mkProd ({ annot with Context.binder_name = Names.Name id }, ty, aux body)
++    | _ -> term in
++  aux term
++
++let dep_parse_type_params nparams arity_ctxt =
++  let rec prefix n = function
++    | decl :: rest when n > 0 && is_type_or_set_sort (Context.Rel.Declaration.get_type decl) ->
++        let name = match Context.Rel.Declaration.get_name decl with
++          | Names.Name id -> id | Names.Anonymous -> make_up_name () in
++        let sort = if Constr.is_Set (Context.Rel.Declaration.get_type decl) then "Set" else "Type" in
++        (name, DTyCtr (ty_ctr_of_string sort, [])) :: prefix (n - 1) rest
++    | _ -> [] in
++  prefix nparams (List.rev arity_ctxt)
+ 
+ let rec dep_arrowify terminal names types = 
+   match names, types with
+@@ -334,13 +370,27 @@
+ (* Inductives, constructors and constants share the same global naming rule. *)
+ let ind_name ind = global_reference (Names.GlobRef.IndRef ind)
+ 
+-let parse_dependent_type_internal i nparams ty self arg_names =
+-  let rec aux locals i ty =
+-    let env = Global.env () in
++let parse_dependent_type_internal ?(env=Global.env ()) i nparams ty self arg_names =
++  let used = ref (Names.Id.Set.of_list (named_context_ids env @
++    List.filter_map (function DTyVar id | DTyParam id -> Some id | _ -> None) arg_names)) in
++  (* Always freshen local binders: a later unification can rename a free
++     constructor variable to a public input name. A globally fresh internal
++     name cannot capture that substitution's target. *)
++  let local_name () = fresh_binder_name used "qc_bound" in
++  let rec aux env locals i ty =
+     let sigma = Evd.from_env env in
+     Error.msg_debug (str "Calling aux with: " ++ int i ++ str " "
+                ++ Printer.pr_constr_env env sigma ty ++ fnl()); 
+-    if Constr.isRel ty then begin
++    if Constr.isCast ty then begin
++      let (body, _, _) = Constr.destCast ty in aux env locals i body
++    end else if Constr.isLetIn ty then begin
++      let (_, value, _, body) = Constr.destLetIn ty in
++      aux env locals i (Vars.subst1 value body)
++    end else if Constr.isProj ty then begin
++      let (projection, _, arg) = Constr.destProj ty in
++      let expanded = Retyping.expand_projection env sigma projection (EConstr.of_constr arg) [] in
++      aux env locals i (EConstr.to_constr sigma expanded)
++    end else if Constr.isRel ty then begin
+       Error.msg_debug (str "Rel: " ++ debug_constr ty ++ fnl ());
+       let db = Constr.destRel ty in
+       let num_local = List.length locals in
+@@ -362,13 +412,23 @@
+             with _ ->
+               CErrors.user_err (str "nth failed (Rel): " ++ (debug_constr ty) ++ fnl ())
+       end
++    else if Constr.isVar ty then
++      (* Named context variables are rigid, not constructor unknowns. The
++         existing IR has no rigid named-variable node: retain the unsupported
++         boundary rather than silently treating one as a flexible DTyVar. *)
++      CErrors.user_err (str "QuickChick: free named context variable " ++
++        Names.Id.print (Constr.destVar ty) ++ str "; generalize it before deriving.")
+     else if Constr.isApp ty then begin
+       Error.msg_debug (str "App: " ++ debug_constr ty ++ fnl ());
+       let (ctr, tms) = Compat.decompose_app_list ty in
++      if Constr.isLambda ctr || Constr.isLetIn ctr || Constr.isCast ctr then
++        aux env locals i (EConstr.to_constr sigma
++          (Reductionops.whd_betalet env sigma (EConstr.of_constr ty)))
++      else
+       foldM (fun acc ty -> 
+-             aux locals i ty >>= fun ty' -> Some (ty' :: acc)
++             aux env locals i ty >>= fun ty' -> Some (ty' :: acc)
+             ) (Some []) tms >>= fun tms' ->
+-      match aux locals i ctr with
++      match aux env locals i ctr with
+       (* [not] is a constant, but must retain its logical scheduling form. *)
+       | Some (DTyCtr (c, _)) when is_library_constant c "Coq.Init.Logic.not" ->
+           (match List.rev tms' with
+@@ -377,7 +437,7 @@
+       | Some (DTyCtr (c, _)) -> Some (DTyCtr (c, List.rev tms'))
+       | Some (DCtr (c, _)) -> Some (DCtr (c, List.rev tms'))
+       | Some (DTyVar x) -> Some (DApp (DTyVar x, List.rev tms'))
+-      | Some head -> CErrors.user_err (str ("QuickChick cannot read an application of " ^ rocq_constr_to_string head) ++ fnl ())
++      | Some head -> Some (DApp (head, List.rev tms'))
+       | None -> CErrors.user_err (str "QuickChick cannot read an application head." ++ fnl ())
+     end
+     else if Constr.isInd ty then begin
+@@ -394,26 +454,22 @@
+     else if Constr.isProd ty then begin
+       Error.msg_debug (str "Prod: " ++ debug_constr ty ++ fnl ());
+       let (n, t1, t2) = Constr.destProd ty in
+-      (* Are the 'i's correct? *)
+-      aux locals i t1 >>= fun t1' -> 
+-      aux (n.Context.binder_name :: locals) i t2 >>= fun t2' ->
+-      (match n.Context.binder_name with
+-       | Names.Name x -> Some (DProd ((x, t1'), t2'))
+-       | Names.Anonymous -> let name = make_up_name () in
+-                            Some (DProd ((name, t1'), t2'))
+-          (* CErrors.user_err (str "Anonymous product encountered: " ++ (debug_constr ty) ++ fnl ()) *)
+-      )
++      let id = local_name () in
++      let n = { n with Context.binder_name = Names.Name id } in
++      aux env locals i t1 >>= fun t1' ->
++      aux (Environ.push_rel (Context.Rel.Declaration.LocalAssum (n, t1)) env)
++        (Names.Name id :: locals) i t2 >>= fun t2' ->
++      Some (DProd ((id, t1'), t2'))
+     end
+     else if Constr.isLambda ty then begin
+       Error.msg_debug (str "Lambda: " ++ debug_constr ty ++ fnl ());
+       let (x, t, e) = Constr.destLambda ty in
+-      aux locals i t >>= fun t' ->
+-      aux (x.Context.binder_name :: locals) i e >>= fun e' ->
+-      (match x.Context.binder_name with
+-      | Names.Name x -> Some (DLambda (x, t', e'))
+-      | Names.Anonymous ->
+-          CErrors.user_err (str "Anonymous lambda encountered: " ++ (debug_constr ty) ++ fnl ())
+-      )
++      let id = local_name () in
++      let x = { x with Context.binder_name = Names.Name id } in
++      aux env locals i t >>= fun t' ->
++      aux (Environ.push_rel (Context.Rel.Declaration.LocalAssum (x, t)) env)
++        (Names.Name id :: locals) i e >>= fun e' ->
++      Some (DLambda (id, t', e'))
+     end 
+     else if Constr.isCase ty then begin
+       (* Constructs a destructor of inductive type.
+@@ -428,12 +484,19 @@
+       let (case_info, _univs, _params, _ret_clause, _iv, discriminee, branches) = Constr.destCase ty in
+       Error.msg_debug (str "Case: " ++ debug_constr discriminee ++ fnl ());
+       let inductive = case_info.Constr.ci_ind in
+-      let branches_list = List.mapi (fun idx (bindings_arr, branch) ->
+-        let bindings  = Array.to_list ( bindings_arr) in
+-        let branch_local_bindings : ty_param list = List.map (fun decl -> match decl.Context.binder_name with 
+-                                                                          | Names.Name x -> x
+-                                                                          (* [if] over a sumbool binds its proofs anonymously. *)
+-                                                                          | Names.Anonymous -> make_up_name ()) bindings in
++      (* Expand constructor contexts so projection/beta reduction in a branch
++         sees its actual typed binders. Zeta removes constructor LocalDefs;
++         they are not pattern fields. Both the pattern and Rel lookup use the
++         same fresh names in the same de Bruijn order. *)
++      let (_, _, _, _, expanded_branches) = Inductive.expand_case env (Constr.destCase ty) in
++      let branches_list = List.mapi (fun idx _ ->
++        let bindings, branch = Term.decompose_lam_n case_info.Constr.ci_cstr_nargs.(idx)
++          (normalize_binders expanded_branches.(idx)) in
++        let bindings = List.rev bindings |> List.map (fun (annot, typ) ->
++          let id = local_name () in
++          ({ annot with Context.binder_name = Names.Name id }, typ)) in
++        let branch_local_bindings = List.map (fun (annot, _) ->
++          match annot.Context.binder_name with Names.Name id -> id | _ -> assert false) bindings in
+         let param_count = case_info.Constr.ci_npar in
+         let arg_names = List.map (fun x -> PVar x) branch_local_bindings in
+         let empty_instance =
+@@ -445,7 +508,7 @@
+         in
+         let constructor = Constr.mkConstructU ((inductive, idx + 1), empty_instance) in
+         let constructor_name = 
+-          (match aux locals i constructor with
++          (match aux env locals i constructor with
+           | Some (DCtr (c, [])) -> c
+           | _ -> failwith "Not a constructor")
+         in 
+@@ -453,14 +516,16 @@
+         let pattern = PCtr (constructor_name, wilds @ arg_names) in
+         let branch_local_names : Names.Name.t list = List.map (fun name -> Names.Name.mk_name  name) branch_local_bindings in
+         let branch_rocq = 
+-          (match aux (List.rev branch_local_names @ locals) i branch with
++          (let branch_env = List.fold_left (fun env (annot, typ) ->
++             Environ.push_rel (Context.Rel.Declaration.LocalAssum (annot, typ)) env) env bindings in
++           match aux branch_env (List.rev branch_local_names @ locals) i branch with
+           | Some x -> x
+           | _ -> failwith "Branch not parsed")
+         in
+         (pattern, branch_rocq))
+         (Array.to_list branches)
+       in 
+-      (match aux locals i discriminee with
++      (match aux env locals i discriminee with
+       | Some discriminee_rocq -> Some (DMatch (discriminee_rocq, branches_list))
+       | _ -> failwith "Discriminee not parsed")
+     end
+@@ -472,7 +537,7 @@
+          also through a chain of aliases. A chain that ends in another
+          constant, such as [Definition neg := not], is read as that constant. *)
+       match Environ.constant_opt_value_in env (x, u) with
+-      | Some body when Constr.isInd body || Constr.isConst body -> aux locals i body
++      | Some body when Constr.isInd body || Constr.isConst body -> aux env locals i body
+       | _ ->
+       (* Keep the qualified reference: a bare label may be mistaken for a binder. *)
+       Some (DTyCtr (global_reference (Names.GlobRef.ConstRef x), []))
+@@ -480,6 +545,8 @@
+     else if Constr.isSort ty then begin
+       if Constr.is_Prop ty then
+         Some (DTyCtr (ty_ctr_of_string "Prop", []))
++      else if Constr.is_Set ty then
++        Some (DTyCtr (ty_ctr_of_string "Set", []))
+       else if is_type_sort ty then
+         Some (DTyCtr (ty_ctr_of_string "Type", []))
+       else
+@@ -490,10 +557,12 @@
+       let sigma = Evd.from_env env in
+       CErrors.user_err (str "Dep Case Not Handled: " ++ Printer.pr_constr_env env sigma ty ++ fnl())
+     ) in
+-  aux [] i ty
++  aux env [] i ty
+ 
+ let parse_dependent_type ty =
+   with_local_names (kernel_identifiers (environment_identifiers ()) ty) (fun () ->
++
++    let ty = name_telescope (named_context_ids (Global.env ())) (normalize_binders ty) in
+ 
+     let (ctr_pats, result) = if Constr.isConst ty then ([],ty) else Term.decompose_prod ty in
+ 
+@@ -525,8 +594,11 @@
+            Error.msg_debug (debug_constr t ++ fnl ());
+            match n with
+            | Names.Name id -> (* Check if it is a parameter to add its type / name *)
+-              if is_type_sort t then Some acc 
+-              else parse_dependent_type_internal i nparams t (Some self) arg_names >>= fun dt -> Some ((n,dt) :: acc)
++              if List.mem id param_names then Some acc 
++              else
++                let preceding = List.filteri (fun j _ -> j > len - nparams - i) arity_ctxt in
++                let env = Environ.push_rel_context preceding (Global.env ()) in
++                parse_dependent_type_internal ~env i nparams t (Some self) arg_names >>= fun dt -> Some ((n,dt) :: acc)
+            | _ ->  parse_dependent_type_internal i nparams t (Some self) arg_names >>= fun dt -> Some ((n,dt) :: acc)
+         ) (Some []) (List.mapi (fun i x -> (len - nparams - i, x)) arity_ctxt) >>= fun nts ->
+   let (names, types) = List.split nts in
+@@ -635,8 +707,10 @@
+   let parse_constructor branch : rocq_ctr option =
+     let (ctr_id, ty_ctr) = branch in
+ 
++    let ty_ctr = normalize_binders ty_ctr in
+     let (param_pats, ty) = Term.decompose_prod_n nparams ty_ctr in
+ 
++    let ty = name_telescope (param_names @ named_context_ids (Global.env ())) ty in
+     let (ctr_pats, result) = if Constr.isConst ty then ([],ty) else Term.decompose_prod ty in
+     let (ctr_pats, result) =
+       if abstract_calls then abstract_conclusion_calls ty_ctr nparams param_pats ctr_pats result
+@@ -652,11 +726,17 @@
+                          | Names.Anonymous -> DTyVar (make_up_name ()) (* Make up a name, but probably can't be used *)
+                ) pat_names in 
+ 
+-(*     msgerr (str "Calculating result type" ++ fnl ()); *)
+-    parse_dependent_type_internal (1 + (List.length ctr_pats)) nparams result (Some self) arg_names >>= fun result_ty ->
+-
+-(*     msgerr (str "Calculating types" ++ fnl ()); *)
+-    sequenceM (fun x -> x) (List.mapi (fun i ty -> parse_dependent_type_internal i nparams ty (Some self) arg_names) (List.map (Vars.lift (-1)) pat_types)) >>= fun types ->
++    let declarations ps = List.map (fun (n, ty) -> Context.Rel.Declaration.LocalAssum (n, ty)) ps in
++    let dummy = Context.Rel.Declaration.LocalAssum (Context.anonR, Constr.mkProp) in
++    let env = Global.env ()
++      |> Environ.push_rel_context (List.init (max_free_rel ty_ctr) (fun _ -> dummy))
++      |> Environ.push_rel_context (declarations param_pats) in
++    let result_env = Environ.push_rel_context (declarations ctr_pats) env in
++    parse_dependent_type_internal ~env:result_env (1 + List.length ctr_pats) nparams result (Some self) arg_names >>= fun result_ty ->
++    sequenceM (fun x -> x) (List.mapi (fun i ty ->
++      let preceding = List.rev ctr_pats |> List.filteri (fun j _ -> j < i) |> List.rev |> declarations in
++      let env = Environ.push_rel_context preceding env in
++      parse_dependent_type_internal ~env (i + 1) nparams ty (Some self) arg_names) pat_types) >>= fun types ->
+     Some (ctr_id, dep_arrowify result_ty pat_names types)
+   in
+ 
+@@ -670,29 +750,30 @@
+    with n arguments, convert it to our representation. *)
+ let oib_to_unparameterized_relation ?abstract_calls ind (oib : Declarations.one_inductive_body) : rocq_relation option =
+   with_local_names (packet_identifiers oib) (fun () ->
+-    (* An anonymous type input (Type -> ...) still binds a parameter used by
+-       constructor types. Give it a name before building the de Bruijn map. *)
++    let mib = Environ.lookup_mind (fst ind) (Global.env ()) in
++    let arity = normalize_binders (Term.it_mkProd_or_LetIn Constr.mkProp oib.Declarations.mind_arity_ctxt) in
++    let arity = name_telescope (named_context_ids (Global.env ())) arity in
++    let arity_ctxt, _ = Term.decompose_prod_assum arity in
+     let oib = { oib with Declarations.mind_arity_ctxt =
+-      List.map (fun decl ->
+-        match Context.Rel.Declaration.get_name decl with
+-        | Names.Anonymous when is_type_sort (Context.Rel.Declaration.get_type decl) ->
++      List.map (fun decl -> match Context.Rel.Declaration.get_name decl with
++        | Names.Anonymous when is_type_or_set_sort (Context.Rel.Declaration.get_type decl) ->
+           Context.Rel.Declaration.set_name (Names.Name (make_up_name ())) decl
+-        | _ -> decl) oib.Declarations.mind_arity_ctxt } in
++        | _ -> decl) arity_ctxt } in
+     let ty_ctr = ind_name ind in
+-    dep_parse_type_params oib.Declarations.mind_arity_ctxt >>= fun ty_params ->
+-    List.iter (fun tp -> msg_debug (str (ty_param_to_string tp) ++ fnl ())) ty_params;
+-    dep_parse_constructors ?abstract_calls (List.length ty_params) ty_params ty_ctr ind oib >>= fun ctr_reps ->
+-    dep_parse_type (List.length ty_params) ty_params oib.Declarations.mind_arity_ctxt ty_ctr >>= fun result_ty -> 
++    let ty_params = dep_parse_type_params mib.Declarations.mind_nparams oib.Declarations.mind_arity_ctxt in
++    let names = List.map fst ty_params in
++    dep_parse_constructors ?abstract_calls (List.length names) names ty_ctr ind oib >>= fun ctr_reps ->
++    dep_parse_type (List.length names) names oib.Declarations.mind_arity_ctxt ty_ctr >>= fun result_ty ->
+     Some (ty_ctr, ty_params, ctr_reps, result_ty)
+   )
+ 
+ let oib_to_rocq_relation ind (oib : Declarations.one_inductive_body) : rocq_relation option =
+-    let dtype = DTyCtr (ty_ctr_of_string "Type", []) in
+     oib_to_unparameterized_relation ind oib >>= fun (ty_ctr, ty_params, ctr_reps, result_ty) ->
+-    let ctr_reps' = List.map (fun (ctr_name, ty) -> 
+-      ctr_name, dep_arrowify ty (List.map (fun n -> Names.Name n) ty_params) (List.init (List.length ty_params) (fun _ -> dtype))) ctr_reps in
++    let names, sorts = List.split ty_params in
++    let ctr_reps' = List.map (fun (ctr_name, ty) ->
++      ctr_name, dep_arrowify ty (List.map (fun n -> Names.Name n) names) sorts) ctr_reps in
+     Some (ty_ctr, ty_params, ctr_reps', result_ty)
+-    
++
+ let qualid_to_rocq_relations (r : Libnames.qualid) : (int * rocq_relation list) option =
+   (* Locate all returns _all_ definitions with this suffix *)
+   let lookup_results = Nametab.locate_all r in
+@@ -826,7 +907,7 @@
+     let rec go j = function
+       | [] -> failwith ("Parameter not found: " ^ Names.Id.to_string x)
+       | p :: ps -> if Names.Id.equal p x then Constr.mkRel (i - j) else go (j + 1) ps in
+-    go 1 ty_params in
++    go 1 (List.map fst ty_params) in
+   let find_var x i vars =
+     let rec go j = function
+       | [] ->
+@@ -846,6 +927,7 @@
+       let cname = Libnames.string_of_qualid c in
+       let head =
+         if cname = "Prop" then Constr.mkProp
++        else if cname = "Set" then Constr.mkSet
+         else if cname = "Type" then Constr.mkType Univ.Universe.type1
+         else if cname = name then Constr.mkRel i
+         else match locate_ind c with
+@@ -861,7 +943,7 @@
+     | DApp (rc, rcs) -> Constr.mkApp (aux vars i rc, Array.of_list (List.map (aux vars i) rcs))
+     | DNot _ | DLambda _ | DMatch _ | DHole ->
+       failwith ("Unsupported in a declared relation: " ^ rocq_constr_to_string rc) in
+-  List.fold_right (fun p t -> Constr.mkProd (Context.nameR p, Constr.mkType Univ.Universe.type1, t))
++  List.fold_right (fun (p, sort) t -> Constr.mkProd (Context.nameR p, aux [] 1 sort, t))
+     ty_params (aux [] (List.length ty_params + 1) rc)
+ 
+ (* Declare a single, monomorphic inductive relation. *)
+--- a/plugin/scheduleCode.ml.cppo
++++ b/plugin/scheduleCode.ml.cppo
+@@ -302,11 +302,13 @@
+   if expl then
+     let f c = match c with
+     | CRef (r,_) -> Constrexpr.CAppExpl((r, None), cs)
+-    | _ -> failwith "invalid argument to gApp"
++    | _ -> (mkAppC (CAst.make c, cs)).CAst.v
+     in CAst.map f c
+   else mkAppC (c, cs)
+ 
+ let c_Type = CAst.make @@ Constrexpr.CSort Compat.type_sort
++let c_Set = CAst.make @@ Constrexpr.CSort Compat.set_sort
++let c_Prop = CAst.make @@ Constrexpr.CSort Compat.prop_sort
+ 
+ let pat_tuple_of_list xs = tuple_of_list (fun x y -> PCtr (constructor_of_string "Coq.Init.Datatypes.pair", [PWild; PWild; x; y])) xs None
+ 
+@@ -470,6 +472,8 @@
+   | MId v -> c_var v
+   | MApp (m, ms) -> c_app (mexp_to_constr_expr m ds) (List.map (fun m -> mexp_to_constr_expr m ds) ms)
+   | MCtr (c, ms) -> c_app (c_constructor c) (List.map (fun m -> mexp_to_constr_expr m ds) ms)
++  | MTyCtr (c, []) when c = ty_ctr_of_string "Set" -> c_Set
++  | MTyCtr (c, []) when c = ty_ctr_of_string "Prop" -> c_Prop
+   | MTyCtr (c, []) when c = ty_ctr_of_string "Type" -> c_Type 
+   | MTyCtr (c, ms) -> c_app (c_ty_ctr c) (List.map (fun m -> mexp_to_constr_expr m ds) ms)
+   | MConst s -> cInject s
+@@ -903,7 +907,7 @@
+ 
+ let inductive_schedule_to_mexp ?fuel_zero_body (is : inductive_schedule) (ds : derive_sort) (is_constrained : bool) : mexp =
+   let recursive_name = fresh_name "qc_recursive" in
+-  let (name, inputs, param_deps, base_scheds, rec_scheds) = bind_recursive_source recursive_name is in
++   let (name, inputs, param_deps, base_scheds, rec_scheds) = bind_recursive_source recursive_name is in
+   Error.msg_debug (str ("Compiling inductive schedule: " ^ name) ++ fnl());
+   if ds = D_Thm && name = "theorem" then begin
+     let thm_mexp = 
+--- a/plugin/scheduleContext.ml.cppo
++++ b/plugin/scheduleContext.ml.cppo
+@@ -78,7 +78,9 @@
+   | DNot p -> obligation_variables p
+   | DHole -> []
+   (* The free variables of a computed argument such as [fun k => match k ...]. *)
+-  | DLambda (v, _, body) -> List.filter (fun u -> u <> v) (obligation_variables body)
++  | DLambda (v, domain, body) | DProd ((v, domain), body) ->
++    obligation_variables domain @ List.filter (fun u -> u <> v) (obligation_variables body)
++  | DArrow (domain, body) -> obligation_variables domain @ obligation_variables body
+   | DMatch (scrutinee, branches) ->
+     let rec bound = function
+       | PVar v -> [v]
+@@ -87,7 +89,6 @@
+     obligation_variables scrutinee @ List.concat_map (fun (p, body) ->
+       let vs = bound p in
+       List.filter (fun u -> not (List.mem u vs)) (obligation_variables body)) branches
+-  | _ -> CErrors.user_err (str "QuickChick cannot infer a dependency containing a binder.")
+ 
+ let distinct_variables xs =
+   List.fold_left (fun acc v -> if List.mem v acc then acc else acc @ [v]) [] xs
+--- a/plugin/scheduleSelection.ml.cppo
++++ b/plugin/scheduleSelection.ml.cppo
+@@ -8,7 +8,30 @@
+ (* A relation mode's result binders: its type parameters, then a fresh name
+    for each argument. They must be distinct from constructor binders, so each
+    renaming is substituted into later types, including dependent indices. *)
+-let result_binders params result_typ =
++let result_binders ?(constructors=[]) params result_typ =
++  (* Nametab cannot see constructor-local identifiers. Reserve every identifier
++     in the source IR (including nested scopes and types), then each generated
++     formal, before asking the global-name freshener for another candidate. *)
++  let rec identifiers used = function
++    | DTyVar v | DTyParam v -> Names.Id.Set.add v used
++    | DProd ((v, ty), body) | DLambda (v, ty, body) ->
++        identifiers (identifiers (Names.Id.Set.add v used) ty) body
++    | DArrow (a, b) -> identifiers (identifiers used a) b
++    | DTyCtr (_, args) | DCtr (_, args) -> List.fold_left identifiers used args
++    | DApp (head, args) -> List.fold_left identifiers (identifiers used head) args
++    | DNot body -> identifiers used body
++    | DMatch (scrutinee, branches) -> List.fold_left (fun used (pat, body) ->
++        identifiers (List.fold_left (fun used v -> Names.Id.Set.add v used)
++          used (GenericLib.pat_vars pat)) body) (identifiers used scrutinee) branches
++    | DHole -> used in
++  let used = List.fold_left (fun used (v, ty) ->
++    identifiers (Names.Id.Set.add v used) ty) Names.Id.Set.empty params in
++  let used = ref (List.fold_left (fun used (_, ty) -> identifiers used ty)
++    (identifiers used result_typ) constructors) in
++  let rec fresh prefix =
++    let v = make_up_name_str prefix in
++    if Names.Id.Set.mem v !used then fresh prefix
++    else (used := Names.Id.Set.add v !used; v) in
+   let rec rename names = function
+     | DTyVar v -> DTyVar (try List.assoc v names with Not_found -> v)
+     | DTyCtr (c, args) -> DTyCtr (c, List.map (rename names) args)
+@@ -23,16 +46,14 @@
+     | (DTyParam _ | DHole) as t -> t in
+   let rec get_result_vars names = function
+   | DProd ((v,t), b) ->
+-    let fresh = make_up_name_str ("v_" ^ var_to_string v) in
+-    (fresh, rename names t) :: get_result_vars ((v, fresh) :: names) b
++    let renamed = fresh ("v_" ^ var_to_string v) in
++    (renamed, rename names t) :: get_result_vars ((v, renamed) :: names) b
+   | DArrow (t1, t2) ->
+-    let v = make_up_name_str "v" in
++    let v = fresh "v" in
+     (v, rename names t1) :: get_result_vars names t2
+   | _ -> [] in
+ 
+-  let dtype = (DTyCtr (ty_ctr_of_string "Type", [])) in
+-
+-  let result_vars = List.map (fun p -> (p, dtype)) params @ get_result_vars [] result_typ in
++  let result_vars = params @ get_result_vars [] result_typ in
+   result_vars
+ 
+ (* Graph/source keys are interned from kernel identity and the entire mode.
+@@ -757,14 +778,14 @@
+   Error.msg_debug (str "Inductive name: " 
+   ++ str (ty_ctr_to_string ind_name)
+   ++ str "\n Parameters: "
+-  ++ str (String.concat ", " (List.map ty_param_to_string params)) 
++  ++ str (String.concat ", " (List.map (fun (p, _) -> ty_param_to_string p) params)) 
+   ++ str "\n Result Type: "
+   ++ str (rocq_constr_to_string result_typ) 
+   ++ str "\n Output indices: "
+   ++ str (String.concat ", " (List.map string_of_int output_idxs)) 
+   ++ str "\n\n");
+ 
+-  let result_vars = result_binders params result_typ in
++  let result_vars = result_binders ~constructors:ctrs params result_typ in
+ 
+   with_schedule_inputs (List.map (fun (v,t) -> v, product_free_rocq_type_to_mexp t) result_vars) (fun () ->
+   let output_vars = List.map fst (List.filteri (fun i _ -> List.mem i output_idxs) result_vars) in
+@@ -772,7 +793,7 @@
+   let schedule_name = mode_schedule_name ind_name result_vars output_idxs ds opt in
+   let init_density = initial_mode_grade ds opt in
+ 
+-  Error.msg_debug (str "Params are: " ++ str (String.concat ", " (List.map ty_param_to_string params)) ++ fnl ());
++  Error.msg_debug (str "Params are: " ++ str (String.concat ", " (List.map (fun (p, _) -> ty_param_to_string p) params)) ++ fnl ());
+ 
+   let parameters_classes = [] in
+ 

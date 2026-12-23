@@ -1,0 +1,244 @@
+--- a/plugin/scheduleCode.ml.cppo
++++ b/plugin/scheduleCode.ml.cppo
+@@ -1112,7 +1112,7 @@
+             ^ " generator has nothing to produce when its fuel runs out.") ++ fnl ())
+   | _ -> MFail
+ 
+-let inductive_schedule_body ?result_type ?fuel_zero_body (is : inductive_schedule) (ds : derive_sort) (is_constrained : bool) : mexp =
++let inductive_schedule_body ?result_type ?fuel_zero_body ?(retain_zero_base=false) (is : inductive_schedule) (ds : derive_sort) (is_constrained : bool) : mexp =
+   let (name, inputs, param_deps, base_scheds, rec_scheds) = is in
+   let param_binders = List.concat_map (fun (v, classes) ->
+     List.map (fun ty -> make_up_name_str ("H" ^ var_to_string v), ty) classes) param_deps in
+@@ -1140,7 +1140,10 @@
+       schedule_to_mexp ~context ?result_type ?trace_label:ctr s
+         ~check_fuel:(m_succ (MId (var_of_string "init_size"))) fuel fuel_init_size sz')) in
+   let base_terms = List.map (compile_rule (MId fuel_var)) base_scheds in
+-  let base_backtrack_for_all = List.map (fun (weight, body) -> backtrack_decoration ~weight ds Base body) base_terms in
++  let finite_base = if retain_zero_base && base_terms = [] then
++    match fuel_zero_body with Some body -> [backtrack_decoration ~weight:(WNum 1) ds Base body]
++    | None -> [] else [] in
++  let base_backtrack_for_all = List.map (fun (weight, body) -> backtrack_decoration ~weight ds Base body) base_terms @ finite_base in
+   let add_on = if is_constrained && (ds = D_Check || ds = D_Enum) && rec_scheds <> [] then
+     [backtrack_decoration ds Base MOutOfFuel] else [] in
+   let base_backtrack = base_backtrack_for_all @ add_on in
+@@ -1149,7 +1152,10 @@
+   let first = match base_terms, fuel_zero_body with
+     | (_, body) :: _, _ -> body
+     | [], Some body -> body
+-    | [], None -> schedule_failure name ds is_constrained in
++    | [], None ->
++      (match result_type with None -> () | Some ty ->
++        Feedback.msg_notice (str ("[qc-no-finite-base] mode=" ^ name ^ " result=" ^ mexp_to_string ty)));
++      schedule_failure name ds is_constrained in
+   let base = MBacktrack (first, base_backtrack, is_constrained, ds) in
+   let all = if ds = D_Gen && is_constrained && base_backtrack_for_all <> [] && rec_backtrack <> [] then
+       let group leaves =
+@@ -1184,10 +1190,10 @@
+   | SrcRec (_, args) -> SrcRec (recursive_name, args)
+   | other -> other)
+ 
+-let inductive_schedule_to_mexp ?result_type ?fuel_zero_body ((name, _, _, _, recs) as is) ds constrained =
++let inductive_schedule_to_mexp ?result_type ?fuel_zero_body ?(retain_zero_base=false) ((name, _, _, _, recs) as is) ds constrained =
+   let recursive_name = fresh_name "qc_recursive" in
+   let is = bind_recursive_source recursive_name is in
+-  let body = inductive_schedule_body ?result_type ?fuel_zero_body is ds constrained in
++  let body = inductive_schedule_body ?result_type ?fuel_zero_body ~retain_zero_base is ds constrained in
+   if ds = D_Thm && name = "theorem" then body else
+   match body with
+   | MFun (binders, body) ->
+@@ -1199,7 +1205,7 @@
+         MApp (MId f, [fuel_max; fuel_size; fuel_size])))
+   | _ -> assert false
+ 
+-let inductive_schedule_with_dependencies_to_mexp ?(call_names=[]) ?(result_types=[]) unconstrained_inds (ind_schds : (inductive_schedule * derive_sort * is_constrained) list) (output_ind_schd_name : string) : mexp =
++let inductive_schedule_with_dependencies_to_mexp ?(call_names=[]) ?(result_types=[]) ?(default_bodies=[]) unconstrained_inds (ind_schds : (inductive_schedule * derive_sort * is_constrained) list) (output_ind_schd_name : string) : mexp =
+   let match_pats inp_pats (k : mexp) =
+     List.fold_left (fun acc (v, pat) -> 
+       MMatch (MId v, None, (pat, acc) :: (if total_pat pat then [] else [(PWild, MFail)]))
+@@ -1273,8 +1279,12 @@
+     if base_scheds <> [] then None
+     else Option.map snd (List.assoc_opt name fuel_zero_bodies) in
+   let dependency_mexp (((name, _, _, base, _) as is), ds, constrained) =
+-    let fuel_zero_body = if ds = D_Gen && not constrained then fuel_zero_body name base else None in
+-    match inductive_schedule_body ?result_type:(List.assoc_opt name result_types) ?fuel_zero_body is ds constrained with
++    let retain_zero_base = ds = D_Gen && not constrained && base = [] && List.mem_assoc name default_bodies in
++    let fuel_zero_body = if ds = D_Gen && not constrained && base = [] then
++      match List.assoc_opt name default_bodies with
++      | Some body -> Some body | None -> fuel_zero_body name base
++      else None in
++    match inductive_schedule_body ?result_type:(List.assoc_opt name result_types) ?fuel_zero_body ~retain_zero_base is ds constrained with
+     | MFun (binders, body) ->
+         let binders = List.map (function PVar v, Some ty -> v, ty | _ -> assert false) binders in
+         var_of_string name, binders, body, ds
+@@ -1329,19 +1339,22 @@
+ 
+   name, inputs, param_deps, new_base_scheds, new_rec_scheds @ new_mutrec_scheds
+ 
+-let inductive_schedules_to_def_mexps ?(call_names=[]) ?(result_types=[]) (components : (inductive_schedule * derive_sort * is_constrained) list list) (output_ind_schd_name : string) : (var * mexp * derive_sort) list list =
++let inductive_schedules_to_def_mexps ?(call_names=[]) ?(result_types=[]) ?(default_bodies=[]) (components : (inductive_schedule * derive_sort * is_constrained) list list) (output_ind_schd_name : string) : (var * mexp * derive_sort) list list =
+   let handle_component comp =
+     msg_debug (str "Handling component" ++ fnl());
+     msg_debug (int (List.length comp) ++ fnl());
+     match comp with
+     | [(is, ds, is_constrained)] -> 
+       let name = match is with (n,_,_,_,_) -> n in
+-      let body = inductive_schedule_to_mexp ?result_type:(List.assoc_opt name result_types) is ds is_constrained in
++      let _,_,_,base,_ = is in
++      let retain_zero_base = ds = D_Gen && not is_constrained && base = [] && List.mem_assoc name default_bodies in
++      let fuel_zero_body = if retain_zero_base then List.assoc_opt name default_bodies else None in
++      let body = inductive_schedule_to_mexp ?result_type:(List.assoc_opt name result_types) ?fuel_zero_body ~retain_zero_base is ds is_constrained in
+       [var_of_string name, body, ds]
+     | _ -> 
+       let names = List.map (fun (is,_,_) -> match is with (n,_,_,_,_) -> n) comp in
+       let comp = List.map (fun (is, ds, is_constrained) -> turn_def_calls_into_mutrec_calls is names, ds, is_constrained) comp in
+-      let mut_body = inductive_schedule_with_dependencies_to_mexp ~call_names ~result_types [] comp "placeholder" in 
++      let mut_body = inductive_schedule_with_dependencies_to_mexp ~call_names ~result_types ~default_bodies [] comp "placeholder" in 
+       let update_name n = function 
+         | MLet (name, MMutFix (funs, _), ds) -> MLet (name, MMutFix (funs, var_of_string n), ds)
+         | _ -> failwith "Expected a MLet with MMutFix body" in
+--- a/plugin/genericLib.mli
++++ b/plugin/genericLib.mli
+@@ -268,7 +268,7 @@
+ (* val inductive_schedules_to_constr_expr : (inductive_schedule * derive_sort * bool) list list -> string -> Constrexpr.constr_expr *)
+ 
+ val map_inductive_sources : (source -> source) -> inductive_schedule -> inductive_schedule
+-val inductive_schedules_to_def_mexps : ?call_names:(string * var) list -> ?result_types:(string * mexp) list -> (inductive_schedule * derive_sort * bool) list list -> string -> (var * mexp * derive_sort) list list 
++val inductive_schedules_to_def_mexps : ?call_names:(string * var) list -> ?result_types:(string * mexp) list -> ?default_bodies:(string * mexp) list -> (inductive_schedule * derive_sort * bool) list list -> string -> (var * mexp * derive_sort) list list 
+ 
+ val inductive_schedules_to_def_constr_exprs : ?result_types:(string * mexp) list -> (inductive_schedule * derive_sort * bool) list list -> string -> (var * Constrexpr.constr_expr) list list
+ 
+--- a/plugin/scheduleDerivation.ml.cppo
++++ b/plugin/scheduleDerivation.ml.cppo
+@@ -981,6 +981,110 @@
+           [MTyCtr (ty_ctr_of_string "Coq.Init.Datatypes.option", [MId output_type])]))))
+     end else result in
+     Some (name, result))) components
++
++(* Finite inhabitants are synthesized from constructor metadata. A component
++   member may use only a previously productive member; containers may choose
++   constructors which do not inspect their parameters (for example nil).
++   This is the least productive fixed point, not an arbitrary recursive call
++   at fuel zero. Nonrecursive fields retain their actual caller dictionary. *)
++let finite_data_defaults components =
++  let module S = DerivedSoundness in
++  let env = Global.env () in
++  let sigma = ref (Evd.from_env env) in
++  let members = List.filter_map (fun ((name,inputs,deps,base,_),sort,constrained) ->
++    if sort <> D_Gen || constrained || inputs <> [] || deps <> [] then None else
++    let ind,_,_,_ = parse_ind_schd_name name in
++    match Nametab.locate ind with
++    | Names.GlobRef.IndRef ((mind,index) as identity) ->
++      let block = Environ.lookup_mind mind env in
++      if block.Declarations.mind_nparams <> 0 ||
++         block.Declarations.mind_packets.(index).Declarations.mind_nrealargs <> 0 then None else
++      let state,ty = Evd.fresh_global env !sigma (Names.GlobRef.IndRef identity) in
++      sigma := state;
++      let selected = match base with
++        | (_,_,_,_,Some label)::_ ->
++          (match Nametab.locate (Libnames.qualid_of_string label) with
++          | Names.GlobRef.ConstructRef c -> Some c | _ -> None)
++        | _ -> None in
++      if base <> [] && selected = None then None else
++      Some (name,identity,ty,selected,base = [])
++    | _ -> None) (List.concat components) in
++  if not (List.exists (fun (_,_,_,_,needed) -> needed) members) then [] else
++  let generate known ty selected =
++    let rec build inner seen size ty opening =
++      let canonical = S.whd inner sigma ty in
++      let h,args = S.head sigma canonical in
++      let member = match EConstr.kind !sigma h,args with
++        | Constr.Ind (identity,_),[] -> List.find_opt (fun (_,other,_,_,_) ->
++            Names.Ind.CanOrd.equal identity other) members
++        | _ -> None in
++      match member,opening with
++      | Some (name,_,_,_,_),false ->
++        let fn = List.assoc name known in
++        let source = S.app fn [size] in
++        S.unify inner sigma (S.typ inner sigma source)
++          (S.app (S.global inner sigma "QuickChick.Generators.G") [ty]); source
++      | _ ->
++      let dictionary = if opening then None else S.attempt sigma (fun () ->
++        let goal = S.app (S.global inner sigma "QuickChick.Classes.GenSized") [ty] in
++        match resolve_schedule_obligation inner !sigma goal with
++        | Some (state,dictionary) -> sigma := state; S.closed inner sigma dictionary
++        | None -> raise Not_found) in
++      match dictionary with
++      | Some dictionary -> S.proof_app inner sigma
++          (S.global inner sigma "QuickChick.Classes.arbitrarySized") [ty;dictionary;size]
++      | None ->
++        if List.length seen > 64 || List.exists (fun (previous,scope) ->
++          EConstr.eq_constr_nounivs !sigma canonical
++            (S.lift (Environ.nb_rel inner - scope) previous)) seen then raise Not_found;
++        let indt = Inductiveops.find_rectype inner !sigma canonical in
++        let family,_ = Inductiveops.dest_ind_type indt in
++        let (identity,_),_ = Inductiveops.dest_ind_family family in
++        let block = Environ.lookup_mind (fst identity) inner in
++        if block.Declarations.mind_packets.(snd identity).Declarations.mind_nrealargs <> 0 then raise Not_found;
++        let seen = (canonical,Environ.nb_rel inner) :: seen in
++        let constructors = Array.to_list (Inductiveops.get_constructors inner family) in
++        let constructors = if opening then match selected with None -> constructors
++          | Some wanted -> List.filter (fun cs -> Names.Construct.CanOrd.equal
++              (fst cs.Inductiveops.cs_cstr) wanted) constructors else constructors in
++        let result = List.find_map (fun cs -> S.attempt sigma (fun () ->
++          let ctor = S.app (EConstr.mkConstructU cs.Inductiveops.cs_cstr) cs.Inductiveops.cs_params in
++          let rec fields current depth values telescope =
++            let telescope = S.whd current sigma telescope in
++            match EConstr.kind !sigma telescope with
++            | Constr.Prod (na,domain,body) ->
++              let source = build current seen (S.lift depth size) domain false in
++              let next = S.lambda current sigma na domain (fun current ->
++                fields current (depth+1) (List.map (S.lift 1) values @ [EConstr.mkRel 1]) body) in
++              S.proof_app current sigma (S.global current sigma "QuickChick.Generators.bindGen")
++                [domain;S.lift depth ty;source;next]
++            | _ ->
++              S.unify current sigma telescope (S.lift depth ty);
++              let value = S.app (S.lift depth ctor) values in
++              S.proof_app current sigma (S.global current sigma "QuickChick.Generators.returnGen")
++                [S.lift depth ty;value] in
++          fields inner 0 [] (S.typ inner sigma ctor))) constructors in
++        match result with Some source -> source | None -> raise Not_found in
++    let size_type = S.global env sigma "Coq.Init.Datatypes.nat" in
++    let fn = S.lambda env sigma S.anonymous size_type (fun inner ->
++      build inner [] (EConstr.mkRel 1) (S.lift 1 ty) true) in
++    S.closed env sigma fn in
++  let rec fixed known =
++    let next = List.filter_map (fun (name,_,ty,selected,_) ->
++      if List.mem_assoc name known then None else
++      match S.attempt sigma (fun () -> generate known ty selected) with
++      | Some fn -> Some (name,fn) | None -> None) members in
++    if next = [] then known else fixed (known @ next) in
++  let known = fixed [] in
++  List.filter_map (fun (name,_,ty,_,needed) ->
++    if not needed then None else match List.assoc_opt name known with
++    | None ->
++      Feedback.msg_notice (str "[qc-finite-base-missing] type=" ++
++        Printer.pr_econstr_env env !sigma ty); None
++    | Some fn ->
++      Feedback.msg_notice (str "[qc-finite-base] type=" ++ Printer.pr_econstr_env env !sigma ty);
++      Some (name,MApp (MEscape (Compat.extern_constr env !sigma fn),
++        [MId (var_of_string "init_size")]))) members
+ 
+ (* The public compiler declares one raw group and one sized wrapper per SCC.
+    Cross-component calls use the wrappers, never raw three-argument families. *)
+@@ -1203,7 +1307,8 @@
+           | S_UC (_,SrcMutrec _,_,_) | S_ST (_,SrcMutrec _,_)
+           | S_Check (SrcMutrec _,_) -> true | _ -> false) steps) base in
+       (name,inputs,deps,base,recursive @ moved),ds,c) component) components in
+-  let pieces = inductive_schedules_to_def_mexps ~call_names:raw_names ~result_types components root in
++  let default_bodies = List.concat_map (fun component -> finite_data_defaults [component]) components in
++  let pieces = inductive_schedules_to_def_mexps ~call_names:raw_names ~result_types ~default_bodies components root in
+   let rename expression = rename_public !names expression in
+   let render ds term = rename (mexp_to_constr_expr term ds) in
+   let binder ds (v, ty) = c_assum v (render ds ty) in
+@@ -1265,7 +1370,10 @@
+             | S_Check (SrcMutrec _,_) -> true | _ -> false) steps) base in
+         base,recursive @ moved in
+       let constructors = List.map (fun (_,_,_,_,constructor) -> constructor) in
+-      raw n, sized n, ds, constrained, constructors base, constructors recursive) arms in
++      let base_constructors = constructors base in
++      let base_constructors = if ds = D_Gen && not constrained && base = [] && List.mem_assoc n default_bodies
++        then [None] else base_constructors in
++      raw n, sized n, ds, constrained, base_constructors, constructors recursive) arms in
+     DerivedCompleteness.validate_component proof_entries;
+     DerivedCompleteness.soundness_phase (fun () -> DerivedSoundness.component proof_entries);
+     DerivedCompleteness.component proof_entries;

@@ -1,0 +1,18 @@
+--- a/plugin/scheduleContext.ml.cppo
++++ b/plugin/scheduleContext.ml.cppo
+@@ -622,6 +622,15 @@
+   visit_type ty
+ 
+ let native_eq_derivable sigma ty =
++  (* A specialized requirement may have solved flexible universes to Set.
++     Normalize those substitutions before exporting its local context;
++     global universe declarations otherwise make them strictly above Set.
++     Preserve only the request's levels (and their transitive constraints),
++     rather than unrelated universes from the caller's elaboration. *)
++  let sigma = Evd.nf_univ_variables sigma in
++  let ty = Evarutil.nf_evar sigma ty in
++  let _, levels = EConstr.universes_of_constr sigma ty in
++  let sigma = Evd.restrict_universe_context sigma levels in
+   if native_eq_known_type sigma ty then true else
+   try
+     let prepared = ref [] in

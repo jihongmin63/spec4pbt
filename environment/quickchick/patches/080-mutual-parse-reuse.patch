@@ -1,0 +1,20 @@
+--- a/plugin/relationInfo.ml.cppo
++++ b/plugin/relationInfo.ml.cppo
+@@ -151,7 +151,16 @@
+     | Some (idx, rels) -> 
+       begin match List.nth_opt rels idx with
+       | None -> failwith ("Inductive not found (nth failed in ty_ctr_to_rocq_relation): " ^ ty_ctr_to_string tycon)
+-      | Some r -> rocq_relation_memo := TyCtrMap.add tycon r !rocq_relation_memo; r
++      | Some r ->
++        (* Parsing returns the whole immutable mutual family. Retain every
++           member in this per-command memo, rather than reparsing that family
++           for each newly encountered dependency. Preserve the requested key
++           too, since it can be a shorter spelling of the canonical name. *)
++        rocq_relation_memo := List.fold_left
++          (fun memo ((name, _, _, _) as relation) -> TyCtrMap.add name relation memo)
++          !rocq_relation_memo rels;
++        rocq_relation_memo := TyCtrMap.add tycon r !rocq_relation_memo;
++        r
+       end
+     end
+ 

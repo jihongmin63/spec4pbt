@@ -1,0 +1,51 @@
+--- a/plugin/scheduleSearch.ml.cppo
++++ b/plugin/scheduleSearch.ml.cppo
+@@ -111,7 +111,7 @@
+   | _ -> false
+   | exception Not_found -> false
+ 
+-let rec construct_hypothesis (type_vars : var list) (hyp : rocq_constr) (hyp_vars : var list list) (polarity : bool) : hypothesis_classification =
++let rec construct_hypothesis ?(fixed_types=[]) (type_vars : var list) (hyp : rocq_constr) (hyp_vars : var list list) (polarity : bool) : hypothesis_classification =
+   let collect_repeated_names lists =
+     let all_names = List.concat lists in
+     let counts = List.fold_left (fun acc name ->
+@@ -135,7 +135,7 @@
+     let hyp_indices = List.combine args hyp_vars in
+     let (must_bind, all_safe) = List.partition (fun (ctr_expr, vars) ->
+       contains_function_call ctr_expr ||
+-      ty_ctor_constrains_variable ctr_expr ||
++      ty_ctor_constrains_variable ~fixed_types ctr_expr ||
+       (List.exists (fun v -> List.mem v repeated_names && not (List.mem v type_vars)) vars)
+     ) hyp_indices in
+     { hyp = (hyp, polarity);
+@@ -143,15 +143,17 @@
+       always_bound = List.concat (List.map snd must_bind) |> List.sort_uniq compare }
+   | _ -> { hyp = (hyp, polarity); potential_indices = []; always_bound = [] }
+ 
+-and ty_ctor_constrains_variable = function
++(* A constructor's type argument built only from already fixed type indices
++   constrains nothing: [Success (A := set K) v] may still output [v]. *)
++and ty_ctor_constrains_variable ?(fixed_types=[]) = function
+   | DTyCtr (_, args) when args <> [] ->
+     let rec has_vars = function
+-      | DTyVar _ -> true
++      | DTyVar v -> not (List.mem v fixed_types)
+       | DCtr (_, args) | DTyCtr (_, args) | DApp (_, args) -> List.exists has_vars args
+       | _ -> false
+     in
+     has_vars (DTyCtr (ty_ctr_of_string "dummy", args))
+-  | DCtr (_, args) | DApp (_, args) -> List.exists ty_ctor_constrains_variable args
++  | DCtr (_, args) | DApp (_, args) -> List.exists (ty_ctor_constrains_variable ~fixed_types) args
+   | _ -> false
+ 
+ (* Computed forms are inputs, even when they are logical expressions rather
+@@ -430,7 +432,8 @@
+     let groups = match hyp with
+       | DTyCtr (_, args) -> List.map variables_in_hypothesis args
+       | _ -> [variables_in_hypothesis hyp] in
+-    let cls = construct_hypothesis type_vars hyp groups polarity in
++    let fixed_types = List.filter (fun v -> VS.mem v !known) type_vars in
++    let cls = construct_hypothesis ~fixed_types type_vars hyp groups polarity in
+     let all_vars = variables_in_hypothesis hyp in
+     if not polarity then ensure_many ordinal all_vars
+     else begin

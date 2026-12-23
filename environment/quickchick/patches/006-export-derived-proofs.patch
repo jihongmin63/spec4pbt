@@ -1,0 +1,8 @@
+--- a/src/QuickChick.v.cppo
++++ b/src/QuickChick.v.cppo
+@@ -40,3 +40,5 @@
+ (* Derive (Arbitrary, Show) for ascii. *)
+ 
+ (* Derive (Arbitrary, Show) for string. *)
++
++Require Export DerivedProofs.

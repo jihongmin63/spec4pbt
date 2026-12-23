@@ -1,0 +1,15 @@
+--- a/plugin/scheduleDerivation.ml.cppo
++++ b/plugin/scheduleDerivation.ml.cppo
+@@ -1080,8 +1080,10 @@
+               let typed_parameters = List.map (fun (v,_) -> v) inputs @
+                 List.map (fun (v,_) -> v) dictionary_inputs in
+               let signature_parameters = List.map (fun (v,t) -> v,t) inputs @ dictionary_inputs in
+-              let signature = MProd (signature_parameters,MTyCtr (ty_ctr_of_string
+-                ("QuickChick.Classes." ^ (if ds = D_Gen then "GenSized" else "EnumSized")),[result_type])) in
++              let result_class = MTyCtr (ty_ctr_of_string
++                ("QuickChick.Classes." ^ (if ds = D_Gen then "GenSized" else "EnumSized")),[result_type]) in
++              let signature = if signature_parameters = [] then result_class
++                else MProd (signature_parameters,result_class) in
+               let sigma,typ = Constrintern.interp_type_evars env sigma (mexp_to_constr_expr signature ds) in
+               let signature = match parse_dependent_type (EConstr.to_constr sigma typ) with
+                 | Some expression -> expression
