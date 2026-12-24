@@ -1,0 +1,22 @@
+--- a/plugin/scheduleCode.ml.cppo
++++ b/plugin/scheduleCode.ml.cppo
+@@ -746,7 +746,18 @@
+       let view = MFun (outer_binders @ [PVar view_scrutinee,
+         Some (MTyCtr (family, List.map (fun (_, fresh) -> MId fresh) outer))], matched) in
+       let handler_body = MFun (List.map (fun (_, _, _, pattern) -> pattern, None) payloads, continuation) in
+-      Some (MApp (MApp (view, List.map (fun _ -> MHole) formals @ [MId v]), [handler_body])))
++      (* If payload types mention only indices, the typed scrutinee already
++         supplies all uniform parameters. Inspect it directly: abstracting it
++         behind fresh Type binders loses an actual Set universe, while unused
++         parameter holes can remain unconstrained after elaboration. *)
++      let uniform_names = Names.Id.Set.of_list
++        (List.map snd (List.filteri (fun i _ -> i < nparams) outer)) in
++      let parameter_free = List.for_all (fun (_, ty) ->
++        Names.Id.Set.is_empty (Names.Id.Set.inter uniform_names
++          (mexp_identifiers Names.Id.Set.empty ty))) payload_binders in
++      if parameter_free then
++        Some (MApp (substitute_mexp [MId view_scrutinee, MId v] matched, [handler_body]))
++      else Some (MApp (MApp (view, List.map (fun _ -> MHole) formals @ [MId v]), [handler_body])))
+   | _ -> None
+ 
+ let convoy_match context result_type v pat continuation =

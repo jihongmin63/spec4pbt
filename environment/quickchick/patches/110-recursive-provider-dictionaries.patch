@@ -1,0 +1,89 @@
+--- a/plugin/scheduleDerivation.ml.cppo
++++ b/plugin/scheduleDerivation.ml.cppo
+@@ -1015,6 +1015,86 @@
+         | SrcDef (name, args) -> SrcDef (sized (var_to_string name), args)
+         | other -> other in
+       map_inductive_sources resolve schedule, ds, constrained) component) components in
++  (* A native container can require a dictionary for a member of the
++     current raw data SCC. Supply that exact recursive method explicitly;
++     classify the container call as recursive so it uses the predecessor
++     fuel and cannot enter a zero-fuel constructor branch. *)
++  let schedules = List.fold_left (fun map ((name,_,_,_,_) as schedule,ds,c) ->
++    StringMap.add name (schedule,ds,c) map) StringMap.empty (List.concat components) in
++  let sized_modes = List.fold_left (fun map name ->
++    Names.Id.Map.add (sized name) name map) Names.Id.Map.empty all_names in
++  let components = List.map (fun component ->
++    let data_members = List.filter_map (fun ((name,inputs,deps,_,_),ds,c) ->
++      if c || (ds <> D_Gen && ds <> D_Enum) then None else
++      let ind,_,_,_ = parse_ind_schd_name name in
++      match Nametab.locate ind with
++      | Names.GlobRef.IndRef source -> Some (source,name,ind,ds,inputs = [] && deps = [])
++      | _ -> None) component in
++    let rewrite_source = function
++      | SrcDef (callee,args) as original ->
++        (match Names.Id.Map.find_opt callee sized_modes with
++        | None -> original
++        | Some name ->
++          let ((_,inputs,deps,_,_),ds,constrained) = StringMap.find name schedules in
++          if constrained || (ds <> D_Gen && ds <> D_Enum) then original else
++          let input_args = List.filteri (fun i _ -> i < List.length inputs) args in
++          let class_args = List.filteri (fun i _ -> i >= List.length inputs) args in
++          let requirements = List.concat_map snd deps in
++          if List.length class_args <> List.length requirements then original else
++          let recursive = ref false in
++          let class_args = List.map2 (fun argument requirement ->
++            if argument <> DHole then argument else
++            let fn = mexp_to_constr_expr (MFun (List.map (fun (v,t) -> PVar v,Some t) inputs,requirement)) ds in
++            let expression = MEscape (Constrexpr_ops.mkAppC (fn,
++              List.map (fun arg -> mexp_to_constr_expr (product_free_rocq_type_to_mexp arg) ds) input_args)) in
++            let env,sigma,goal,_ = elaborate_schedule_expression
++              (List.concat_map obligation_variables input_args) [] ds expression in
++            let goal = Reductionops.nf_betaiotazeta env sigma goal in
++            match Typeclasses.dest_class_app env sigma goal with
++            | exception _ -> argument
++            | ((cls,_),[ty]) ->
++              let is_class path = Names.GlobRef.CanOrd.equal cls.Typeclasses.cl_impl
++                (Nametab.locate (Libnames.qualid_of_string path)) in
++              let sort = if is_class "QuickChick.Classes.GenSized" then Some D_Gen
++                else if is_class "QuickChick.Classes.EnumSized" then Some D_Enum else None in
++              let ty = EConstr.of_constr ty in
++              let target = Reductionops.whd_all env sigma ty in
++              (match sort,EConstr.kind sigma target with
++              | Some sort,Constr.Ind (ind,_) when closed_type sigma ty ->
++                (match List.find_opt (fun (source,_,_,ds,_) -> ds = sort && Names.Ind.CanOrd.equal source ind) data_members with
++                | None -> argument
++                | Some (_,member,typ,_,supported) ->
++                  if not supported then CErrors.user_err (str
++                    "QuickChick recursive-provider compiler boundary: the recursive data family has abstract inputs or dictionary parameters.");
++                  DerivedCompleteness.recursive_provider_boundary ();
++                  recursive := true;
++                  let size = make_up_name_str "qc_recursive_size" in
++                  let method_ = DLambda (size,DTyCtr (ty_ctr_of_string "Coq.Init.Datatypes.nat",[]),
++                    DApp (DTyVar (raw member),[DTyVar ScheduleCode.fuel_prime_var;
++                      DTyVar (var_of_string "init_size");DTyVar size])) in
++                  DCtr (constructor_of_string ("QuickChick.Classes.Build_" ^
++                    (if sort = D_Gen then "GenSized" else "EnumSized")),[DTyCtr (typ,[]);method_]))
++              | _ -> argument)
++            | _ -> argument) class_args requirements in
++          if !recursive then SrcMutrec (raw name,input_args @ class_args) else original)
++      | source -> source in
++    List.map (fun ((name,inputs,deps,base,recursive),ds,c) ->
++      let rule (((steps,result),patterns,binders,weight,constructor) as original) =
++        if data_members = [] || c then original else
++        let locals = List.filter (fun (v,_) -> not (List.mem_assoc v inputs)) binders in
++        with_schedule_inputs ~abstract_inputs:inputs (inputs @ locals) (fun () ->
++          let step = function
++            | S_UC (v,source,ps,coverage) -> S_UC (v,rewrite_source source,ps,coverage)
++            | S_ST (vs,source,ps) -> S_ST (vs,rewrite_source source,ps)
++            | S_Check (source,polarity) -> S_Check (rewrite_source source,polarity)
++            | step -> step in
++          (List.map step steps,result),patterns,binders,weight,constructor) in
++      let base = List.map rule base and recursive = List.map rule recursive in
++      let moved,base = List.partition (fun ((steps,_),_,_,_,_) ->
++        List.exists (function
++          | S_UC (_,SrcMutrec _,_,_) | S_ST (_,SrcMutrec _,_)
++          | S_Check (SrcMutrec _,_) -> true | _ -> false) steps) base in
++      (name,inputs,deps,base,recursive @ moved),ds,c) component) components in
+   let pieces = inductive_schedules_to_def_mexps ~call_names:raw_names ~result_types components root in
+   let rename expression = rename_public !names expression in
+   let render ds term = rename (mexp_to_constr_expr term ds) in

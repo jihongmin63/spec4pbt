@@ -1,0 +1,94 @@
+--- a/plugin/scheduleContext.ml.cppo
++++ b/plugin/scheduleContext.ml.cppo
+@@ -462,9 +462,13 @@
+ (* Dec_Eq types to declare before the next definitions, in order. *)
+ let pending_dec_eq : (string * EConstr.t) list ref = ref []
+ let dec_eq_plans : (string, EConstr.t list option) Hashtbl.t = Hashtbl.create 8
++(* Positive construction knowledge only: no rolled-back proof/reference escapes.
++   Entries have no universe binders/constraints, parameters or section data. *)
++let native_eq_closed_families : (string, unit) Hashtbl.t = Hashtbl.create 16
+ 
+ let reset_derived_instances () =
+-  Hashtbl.reset reported_instances; Hashtbl.reset dec_eq_plans; pending_dec_eq := []
++  Hashtbl.reset reported_instances; Hashtbl.reset dec_eq_plans;
++  Hashtbl.reset native_eq_closed_families; pending_dec_eq := []
+ 
+ let dec_eq_class () = Nametab.global_of_path
+   (Libnames.path_of_string "QuickChick.Decidability.Dec_Eq")
+@@ -509,7 +513,15 @@
+     ~info:(Declare.Info.make ~poly:(Compat.current_poly ()) ())
+     ~cinfo:(Declare.CInfo.make ~name ~typ:None ()) ~opaque:false ~body sigma
+ 
+-let native_eq_prepare ty =
++let native_eq_known_type sigma ty =
++  if not (closed_type sigma ty) then false else
++  let ty = Reductionops.whd_all (Global.env ()) sigma ty in
++  match EConstr.kind sigma ty with
++  | Constr.Ind ((mind, _), _) ->
++      Hashtbl.mem native_eq_closed_families (Names.MutInd.to_string mind)
++  | _ -> false
++
++let native_eq_prepare ?(on_closed_family = fun _ -> ()) ty =
+   let visited = Hashtbl.create 32 in
+   let resolving expression =
+     try
+@@ -584,7 +596,13 @@
+           let name = make_up_name_str "qc_eq_dictionary" in
+           let reference = native_eq_declare name body in
+           Compat.existing_instance Hints.Local reference
+-            (Some {Typeclasses.hint_priority=Some 42; hint_pattern=None})) types
++            (Some {Typeclasses.hint_priority=Some 42; hint_pattern=None})) types;
++        let fixed_universes = match mib.Declarations.mind_universes with
++          | Declarations.Monomorphic -> true
++          | Declarations.Polymorphic context -> UVars.AbstractContext.is_empty context in
++        if mib.Declarations.mind_nparams = 0 && mib.Declarations.mind_hyps = [] &&
++           UVars.Instance.is_empty mib.Declarations.mind_univ_hyps && fixed_universes then
++          on_closed_family mind
+       end
+     end in
+   let env = Global.env () in
+@@ -604,18 +622,24 @@
+   visit_type ty
+ 
+ let native_eq_derivable sigma ty =
+-  try Vernacstate.System.protect (fun () ->
++  if native_eq_known_type sigma ty then true else
++  try
++    let prepared = ref [] in
++    let result = Vernacstate.System.protect (fun () ->
+     (* Specializing a polymorphic dependency creates fresh universe levels
+        in its evar map. Make them visible for the temporary native proof;
+        the surrounding transaction rolls them back along with its helpers. *)
+     Global.push_context_set (Evd.universe_context_set sigma);
+-    native_eq_prepare ty;
++    native_eq_prepare ~on_closed_family:(fun mind -> prepared := mind :: !prepared) ty;
+     let env = Global.env () in
+     let sigma = Evd.from_env env in
+     let sigma, cls = Evd.fresh_global env sigma (dec_eq_class ()) in
+     match resolve_schedule_obligation env sigma (EConstr.mkApp (cls, [|ty|])) with
+     | Some (sigma, proof) -> not (Evarutil.has_undefined_evars sigma proof)
+-    | None -> false) ()
++    | None -> false) () in
++    if result then List.iter (fun mind ->
++      Hashtbl.replace native_eq_closed_families (Names.MutInd.to_string mind) ()) !prepared;
++    result
+   with Native_equality_unavailable -> false
+      | e when CErrors.noncritical e ->
+          if Sys.getenv_opt "QC_NATIVE_EQ_TRACE" = Some "1" then
+@@ -651,8 +675,15 @@
+        EConstr.to_constr sigma (EConstr.mkApp (cls, [| t |])))) env) env tys in
+   let env' = assume env sigma assumed in
+   if dec_eq_resolvable env' sigma ty then Some []
+-  else if dec_eq_derivable env' sigma ty || native_eq_derivable sigma ty then Some [ty]
+   else
++    (* Existing generic containers can use the actual declaration plans for
++       already proved closed families, without reconstructing their proofs
++       in another availability probe. Code emission still builds each plan. *)
++    let _, arguments = Compat.edecompose_app sigma ty in
++    let known = Array.to_list arguments |> List.filter (native_eq_known_type sigma) in
++    if known <> [] && dec_eq_resolvable (assume env sigma (assumed @ known)) sigma ty then Some known
++    else if dec_eq_derivable env' sigma ty || native_eq_derivable sigma ty then Some [ty]
++    else
+     let _, args = Compat.edecompose_app sigma ty in
+     let type_args = List.filter (fun arg ->
+       try EConstr.isSort sigma (Reductionops.whd_all env sigma

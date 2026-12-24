@@ -1,0 +1,1879 @@
+--- a/plugin/genericLib.mli
++++ b/plugin/genericLib.mli
+@@ -50,7 +50,7 @@
+   | DCtr of constructor * rocq_constr list (* Type Constructor *)
+   | DTyVar of var (* Use of a previously captured type variable *)
+   | DApp of rocq_constr * rocq_constr list (* Type-level function applications *)
+-  | DMatch of rocq_constr * (pat * rocq_constr) list
++  | DMatch of rocq_constr * rocq_constr option * (pat * rocq_constr) list
+   | DNot of rocq_constr (* Negation as a toplevel *)
+   | DHole (* For adding holes *)
+ val rocq_constr_to_string : rocq_constr -> string
+@@ -85,6 +85,7 @@
+ 
+ val qualid_to_rocq_relations : Libnames.qualid -> (int * rocq_relation list) option
+ val ty_ctr_to_rocq_relations : ty_ctr -> (int * rocq_relation list) option
++val oib_to_unparameterized_relation : ?abstract_calls:bool -> Names.inductive -> Declarations.one_inductive_body -> rocq_relation option
+ val oib_to_rocq_relation : Names.inductive -> Declarations.one_inductive_body -> rocq_relation option
+ val ind_reference_to_unparameterized_relation : Constrexpr.constr_expr -> rocq_relation option
+ val define_new_inductive : rocq_relation -> unit
+@@ -220,7 +221,7 @@
+   | MTyCtr of ty_ctr * mexp list
+   | MConst of string
+   | MEscape of Constrexpr.constr_expr
+-  | MMatch of mexp * (pat * mexp) list 
++  | MMatch of mexp * (var option * pat * mexp) option * (pat * mexp) list 
+   | MHole 
+   | MLet of var * mexp * mexp 
+   | MBacktrack of mexp * mexp list * bool * derive_sort
+@@ -232,7 +233,7 @@
+ 
+ val product_free_rocq_type_to_mexp : rocq_type -> mexp
+ 
+-val schedule_to_mexp : ?trace_label:string -> schedule -> mexp -> mexp -> mexp -> mexp
++val schedule_to_mexp : ?context:(var * mexp) list -> ?result_type:mexp -> ?trace_label:string -> schedule -> mexp -> mexp -> mexp -> mexp
+ 
+ val mexp_to_constr_expr : mexp -> derive_sort -> Constrexpr.constr_expr
+ 
+@@ -266,9 +267,9 @@
+ (* val inductive_schedules_to_constr_expr : (inductive_schedule * derive_sort * bool) list list -> string -> Constrexpr.constr_expr *)
+ 
+ val map_inductive_sources : (source -> source) -> inductive_schedule -> inductive_schedule
+-val inductive_schedules_to_def_mexps : (inductive_schedule * derive_sort * bool) list list -> string -> (var * mexp * derive_sort) list list 
+-
+-val inductive_schedules_to_def_constr_exprs : (inductive_schedule * derive_sort * bool) list list -> string -> (var * Constrexpr.constr_expr) list list
++val inductive_schedules_to_def_mexps : ?result_types:(string * mexp) list -> (inductive_schedule * derive_sort * bool) list list -> string -> (var * mexp * derive_sort) list list 
++
++val inductive_schedules_to_def_constr_exprs : ?result_types:(string * mexp) list -> (inductive_schedule * derive_sort * bool) list list -> string -> (var * Constrexpr.constr_expr) list list
+ 
+ val inductive_schedule_to_string : inductive_schedule -> string
+ 
+--- a/plugin/publicDerive.ml.cppo
++++ b/plugin/publicDerive.ml.cppo
+@@ -288,7 +288,7 @@
+   let name = GenericLib.fresh_name
+     ((if enumerator then "EnumSizedSuchThat" else "GenSizedSuchThat") ^ "_reordered") in
+   let cinfo = Declare.CInfo.make ~name ~typ:None () in
+-  let info = Declare.Info.make () in
++  let info = Declare.Info.make ~poly:(Compat.current_poly ()) () in
+   let reference = Declare.declare_definition ~info ~cinfo ~opaque:false ~body sigma in
+   Compat.existing_instance Hints.SuperGlobal reference
+     (Some { Typeclasses.hint_priority = Some 42; hint_pattern = None })
+@@ -301,7 +301,10 @@
+     | None -> CErrors.user_err (Pp.str "QuickChick parse-only expected an inductive relation")
+     | Some (_, relations) -> Feedback.msg_notice (Pp.str (Printf.sprintf
+         "[qc-parse-only] packets=%d cpu_seconds=%.6f" (List.length relations) (Sys.time () -. started)))
+-  end else begin
++  end else if Sys.getenv_opt "QC_SCHEDULE_ONLY" = Some "1" then
++    let ds = match mode with "Gen" -> GenericLib.D_Gen | "Enum" -> GenericLib.D_Enum | "Check" -> GenericLib.D_Check | _ -> invalid_arg "schedule-only mode" in
++    ScheduleDerivation.derive_schedule ~schedule_only:true ind outputs ds true
++  else begin
+   publish ~mode ~constrained:true
+     (ScheduleDerivation.compile_public ~mode ~outputs ~constrained:true ~all_mutual:false ind);
+   Option.iter (publish_reordered ~mode) reorder
+--- a/plugin/rocqRelation.ml.cppo
++++ b/plugin/rocqRelation.ml.cppo
+@@ -175,7 +175,7 @@
+   | DCtr of constructor * rocq_constr list (* Type Constructor *)
+   | DTyVar of var (* Use of a previously captured type variable *)
+   | DApp of rocq_constr * rocq_constr list (* Type-level function applications *)
+-  | DMatch of rocq_constr * (pat * rocq_constr) list (* Pattern matching *)
++  | DMatch of rocq_constr * rocq_constr option * (pat * rocq_constr) list (* Pattern matching *)
+   | DNot of rocq_constr (* Negation as a toplevel *)
+   | DHole (* For adding holes *)
+ 
+@@ -211,8 +211,9 @@
+      var_to_string tv
+   | DApp (d, ds) ->
+      Printf.sprintf "(%s $ %s)" (rocq_constr_to_string d) (String.concat " " (List.map rocq_constr_to_string ds))
+-  | DMatch (rc, pats) ->
+-     Printf.sprintf "match %s with %s" (rocq_constr_to_string rc) 
++  | DMatch (rc, motive, pats) ->
++     Printf.sprintf "match %s%s with %s" (rocq_constr_to_string rc)
++       (match motive with None -> "" | Some p -> " return-predicate " ^ rocq_constr_to_string p) 
+                     (String.concat " | " (List.map (fun (pat, rc) -> Printf.sprintf "%s -> %s" (pat_to_string pat) (rocq_constr_to_string rc)) pats))
+   | DNot d ->
+      Printf.sprintf "~ ( %s )" (rocq_constr_to_string d)
+@@ -232,9 +233,10 @@
+   | DArrow (a, b) -> rocq_identifiers (rocq_identifiers used a) b
+   | DTyCtr (_, args) | DCtr (_, args) -> List.fold_left rocq_identifiers used args
+   | DApp (head, args) -> List.fold_left rocq_identifiers (rocq_identifiers used head) args
+-  | DMatch (scrutinee, branches) -> List.fold_left (fun used (pat, body) ->
++  | DMatch (scrutinee, motive, branches) -> List.fold_left (fun used (pat, body) ->
+       rocq_identifiers (pattern_identifiers used pat) body)
+-      (rocq_identifiers used scrutinee) branches
++      (Stdlib.Option.fold ~none:used ~some:(rocq_identifiers used) motive |> fun used ->
++        rocq_identifiers used scrutinee) branches
+   | DNot body -> rocq_identifiers used body
+   | DHole -> used
+ 
+@@ -370,7 +372,15 @@
+ (* Inductives, constructors and constants share the same global naming rule. *)
+ let ind_name ind = global_reference (Names.GlobRef.IndRef ind)
+ 
+-let parse_dependent_type_internal ?(env=Global.env ()) i nparams ty self arg_names =
++let sort_valued_alias env constant =
++  let typ = (Environ.lookup_constant constant env).Declarations.const_type in
++  let _, result = Term.decompose_prod_assum (normalize_binders typ) in
++  is_type_or_set_sort result
++
++(* Normalize sort-valued aliases in constructor conclusion indices only.
++   Binder types retain their named aliases: instance search may deliberately
++   make those aliases opaque and provide dictionaries for exactly that head. *)
++let parse_dependent_type_internal ?(env=Global.env ()) ?(normalize_aliases=false) i nparams ty self arg_names =
+   let used = ref (Names.Id.Set.of_list (named_context_ids env @
+     List.filter_map (function DTyVar id | DTyParam id -> Some id | _ -> None) arg_names)) in
+   (* Always freshen local binders: a later unification can rename a free
+@@ -424,8 +434,13 @@
+       if Constr.isLambda ctr || Constr.isLetIn ctr || Constr.isCast ctr then
+         aux env locals i (EConstr.to_constr sigma
+           (Reductionops.whd_betalet env sigma (EConstr.of_constr ty)))
++      else if Constr.isConst ctr &&
++        (let (constant, instance) = Constr.destConst ctr in
++         normalize_aliases && sort_valued_alias env constant && Environ.constant_opt_value_in env (constant, instance) <> None) then
++        aux env locals i (EConstr.to_constr sigma
++          (Reductionops.whd_betadeltazeta env sigma (EConstr.of_constr ty)))
+       else
+-      foldM (fun acc ty -> 
++      foldM (fun acc ty ->
+              aux env locals i ty >>= fun ty' -> Some (ty' :: acc)
+             ) (Some []) tms >>= fun tms' ->
+       match aux env locals i ctr with
+@@ -481,14 +496,22 @@
+ 
+     [ac]{^ ith} element is ith constructor case presented as
+     {e construct_args |- case_term } *)
+-      let (case_info, _univs, _params, _ret_clause, _iv, discriminee, branches) = Constr.destCase ty in
++      let (case_info, _, _, _, _, discriminee, branches) = Constr.destCase ty in
+       Error.msg_debug (str "Case: " ++ debug_constr discriminee ++ fnl ());
+       let inductive = case_info.Constr.ci_ind in
+       (* Expand constructor contexts so projection/beta reduction in a branch
+          sees its actual typed binders. Zeta removes constructor LocalDefs;
+          they are not pattern fields. Both the pattern and Rel lookup use the
+          same fresh names in the same de Bruijn order. *)
+-      let (_, _, _, _, expanded_branches) = Inductive.expand_case env (Constr.destCase ty) in
++      (* Kernel expansion instantiates the original parameters and universe
++         instance in both predicate and branch contexts. Keep its entire
++         index/self telescope as DLambda: ordinary scoped IR traversals then
++         protect motive binders while renaming its free source variables. *)
++      let (_, (expanded_predicate, _), _, _, expanded_branches) =
++        Inductive.expand_case env (Constr.destCase ty) in
++      let motive = match aux env locals i (normalize_binders expanded_predicate) with
++        | Some predicate -> Some predicate
++        | None -> CErrors.user_err (str "QuickChick cannot read the Case return predicate") in
+       let branches_list = List.mapi (fun idx _ ->
+         let bindings, branch = Term.decompose_lam_n case_info.Constr.ci_cstr_nargs.(idx)
+           (normalize_binders expanded_branches.(idx)) in
+@@ -526,7 +549,7 @@
+         (Array.to_list branches)
+       in 
+       (match aux env locals i discriminee with
+-      | Some discriminee_rocq -> Some (DMatch (discriminee_rocq, branches_list))
++      | Some discriminee_rocq -> Some (DMatch (discriminee_rocq, motive, branches_list))
+       | _ -> failwith "Discriminee not parsed")
+     end
+     (* Rel, App, Ind, Construct, Prod *)
+@@ -537,7 +560,9 @@
+          also through a chain of aliases. A chain that ends in another
+          constant, such as [Definition neg := not], is read as that constant. *)
+       match Environ.constant_opt_value_in env (x, u) with
+-      | Some body when Constr.isInd body || Constr.isConst body -> aux env locals i body
++      | Some body when
++          (if sort_valued_alias env x then normalize_aliases
++           else Constr.isInd body || Constr.isConst body) -> aux env locals i body
+       | _ ->
+       (* Keep the qualified reference: a bare label may be mistaken for a binder. *)
+       Some (DTyCtr (global_reference (Names.GlobRef.ConstRef x), []))
+@@ -732,7 +757,7 @@
+       |> Environ.push_rel_context (List.init (max_free_rel ty_ctr) (fun _ -> dummy))
+       |> Environ.push_rel_context (declarations param_pats) in
+     let result_env = Environ.push_rel_context (declarations ctr_pats) env in
+-    parse_dependent_type_internal ~env:result_env (1 + List.length ctr_pats) nparams result (Some self) arg_names >>= fun result_ty ->
++    parse_dependent_type_internal ~env:result_env ~normalize_aliases:true (1 + List.length ctr_pats) nparams result (Some self) arg_names >>= fun result_ty ->
+     sequenceM (fun x -> x) (List.mapi (fun i ty ->
+       let preceding = List.rev ctr_pats |> List.filteri (fun j _ -> j < i) |> List.rev |> declarations in
+       let env = Environ.push_rel_context preceding env in
+--- a/plugin/scheduleCode.ml.cppo
++++ b/plugin/scheduleCode.ml.cppo
+@@ -59,8 +59,9 @@
+     | DLambda (v, domain, body) | DProd ((v, domain), body) ->
+       collect_tyvars domain @ without [v] (collect_tyvars body)
+     | DArrow (domain, body) -> collect_tyvars domain @ collect_tyvars body
+-    | DMatch (scrutinee, branches) ->
++    | DMatch (scrutinee, motive, branches) ->
+       collect_tyvars scrutinee @
++      Stdlib.Option.fold ~none:[] ~some:collect_tyvars motive @
+       List.concat_map (fun (p, body) -> without (pattern_vars p) (collect_tyvars body)) branches
+     | DNot body -> collect_tyvars body
+     | DTyParam _ | DHole -> []
+@@ -126,7 +127,7 @@
+   | MTyCtr of ty_ctr * mexp list
+   | MConst of string
+   | MEscape of Constrexpr.constr_expr
+-  | MMatch of mexp * (pat * mexp) list 
++  | MMatch of mexp * (var option * pat * mexp) option * (pat * mexp) list 
+   | MHole 
+   | MLet of var * mexp * mexp 
+   | MBacktrack of mexp * mexp list * bool * derive_sort
+@@ -136,6 +137,39 @@
+   | MArrow of mexp * mexp
+   | MProd of (var * mexp) list * mexp
+   
++let rec mexp_identifiers used = function
++  | MId v -> Names.Id.Set.add v used
++  | MBind (_, producer, vars, body) -> mexp_identifiers
++      (mexp_identifiers (Names.Id.Set.union used (Names.Id.Set.of_list vars)) producer) body
++  | MLet (v, value, body) -> mexp_identifiers
++      (mexp_identifiers (Names.Id.Set.add v used) value) body
++  | MRet body -> mexp_identifiers used body
++  | MApp (head, args) | MBacktrack (head, args, _, _) ->
++      List.fold_left mexp_identifiers (mexp_identifiers used head) args
++  | MCtr (_, args) | MTyCtr (_, args) -> List.fold_left mexp_identifiers used args
++  | MMatch (scrutinee, dependent, branches) ->
++      let used = match dependent with None -> used | Some (name, pat, ret) ->
++        let used = match name with None -> used | Some v -> Names.Id.Set.add v used in
++        mexp_identifiers (pattern_identifiers used pat) ret in
++      List.fold_left (fun used (pat, body) ->
++        mexp_identifiers (pattern_identifiers used pat) body)
++        (mexp_identifiers used scrutinee) branches
++  | MFun (binders, body) -> mexp_identifiers
++      (List.fold_left (fun used (pat, ty) ->
++        let used = pattern_identifiers used pat in
++        match ty with None -> used | Some ty -> mexp_identifiers used ty) used binders) body
++  | MArrow (domain, codomain) -> mexp_identifiers (mexp_identifiers used domain) codomain
++  | MProd (binders, body) -> mexp_identifiers (mexp_binder_identifiers used binders) body
++  | MFix (name, binders, body, _) -> mexp_identifiers
++      (mexp_binder_identifiers (Names.Id.Set.add name used) binders) body
++  | MMutFix (functions, result) -> List.fold_left (fun used (name, binders, body, _) ->
++      mexp_identifiers (mexp_binder_identifiers (Names.Id.Set.add name used) binders) body)
++      (Names.Id.Set.add result used) functions
++  | MEscape term -> Names.Id.Set.union used (Constrexpr_ops.free_vars_of_constr_expr term)
++  | MConst _ | MHole | MFail | MOutOfFuel -> used
++and mexp_binder_identifiers used binders = List.fold_left (fun used (v, ty) ->
++  mexp_identifiers (Names.Id.Set.add v used) ty) used binders
++
+ let m_arbitrarySized ty size = MApp (MConst "QuickChick.Classes.arbitrarySized", [ty; MHole; size])
+ 
+ let m_theoremArbitrarySized ty size = MApp (MConst "QuickChick.Classes.theoremArbitrarySized", [ty; MHole; size])
+@@ -216,8 +250,23 @@
+   | DProd ((name, domain), codomain) ->
+       MProd ([name, product_free_rocq_type_to_mexp domain], product_free_rocq_type_to_mexp codomain)
+   (* Computed arguments, such as an extended context [fun k => match k ...]. *)
+-  | DMatch (scrutinee, branches) ->
+-      MMatch (product_free_rocq_type_to_mexp scrutinee,
++  | DMatch (scrutinee, motive, branches) ->
++      let dependent = Option.map (fun predicate ->
++        (* The predicate telescope binds all non-parameter indices, then
++           the scrutinee. Its final domain identifies the eliminated inductive;
++           parameters in an [in] clause must remain wildcards. *)
++        let rec telescope indices = function
++          | DLambda (self, DTyCtr (ind, args), body)
++              when (match body with DLambda _ -> false | _ -> true) ->
++              let nparams = List.length args - List.length indices in
++              if nparams < 0 then CErrors.anomaly (str "Invalid Case predicate telescope");
++              Some self, PCtr (ind, List.init nparams (fun _ -> PWild) @
++                List.map (fun v -> PVar v) (List.rev indices)),
++              product_free_rocq_type_to_mexp body
++          | DLambda (index, _, body) -> telescope (index :: indices) body
++          | _ -> CErrors.anomaly (str "Invalid expanded Case predicate") in
++        telescope [] predicate) motive in
++      MMatch (product_free_rocq_type_to_mexp scrutinee, dependent,
+               List.map (fun (p, body) -> (p, product_free_rocq_type_to_mexp body)) branches)
+   | DLambda (name, domain, body) ->
+       MFun ([PVar name, Some (product_free_rocq_type_to_mexp domain)], product_free_rocq_type_to_mexp body)
+@@ -230,7 +279,7 @@
+   | DHole -> MHole
+ 
+ let match_optbool mb some_t some_f none : mexp =
+-  MMatch (mb, 
++  MMatch (mb, None, 
+           [
+             (PCtr (constructor_of_string "Some", [PParam; PCtr (constructor_of_string "true", [])]), some_t);
+             (PCtr (constructor_of_string "Some", [PParam; PCtr (constructor_of_string "false", [])]), some_f);
+@@ -312,10 +361,11 @@
+ 
+ let pat_tuple_of_list xs = tuple_of_list (fun x y -> PCtr (constructor_of_string "Coq.Init.Datatypes.pair", [PWild; PWild; x; y])) xs None
+ 
+-let c_match discr ?catchAll:(body=None) (branches : (pat * constr_expr) list) : constr_expr =
++let c_match discr ?dependent ?catchAll:(body=None) (branches : (pat * constr_expr) list) : constr_expr =
+   CAst.make @@ CCases (MatchStyle,
+-          None (* return *), 
+-          [(discr, None, None)], (* single discriminee, no as/in *)
++          Option.map (fun (_, _, ret) -> ret) dependent,
++          [(discr, Option.bind dependent (fun (name, _, _) -> Option.map (fun v -> CAst.make (Names.Name v)) name),
++              Option.map (fun (_, pat, _) -> c_pat pat) dependent)],
+           (List.map (fun (p, bf) -> 
+                       CAst.make ([[c_pat p]], bf)
+                    ) branches) @ match body with
+@@ -463,42 +513,49 @@
+   | D_Check, _ -> c_app (cInject "QuickChick.Decidability.checker_backtrack") [c_list c_hole @@ ms] (* ms : list (unit -> option A)*)
+   | D_Thm, _ -> failwith "Backtrack not supported for theorems."
+ 
+-let rec mexp_to_constr_expr (me : mexp) (ds : derive_sort) : constr_expr =
++let rec mexp_to_constr_expr_scoped (me : mexp) (ds : derive_sort) : constr_expr =
+   match me with
+-  | MBind (ms, m, vs, k) -> c_bind ms ds (mexp_to_constr_expr m ds) vs (mexp_to_constr_expr k ds)
+-  | MRet m -> c_ret ds (mexp_to_constr_expr m ds)
++  | MBind (ms, m, vs, k) -> c_bind ms ds (mexp_to_constr_expr_scoped m ds) vs (mexp_to_constr_expr_scoped k ds)
++  | MRet m -> c_ret ds (mexp_to_constr_expr_scoped m ds)
+   | MFail -> c_fail ds
+   | MOutOfFuel -> c_out_of_fuel ds
+   | MId v -> c_var v
+-  | MApp (m, ms) -> c_app (mexp_to_constr_expr m ds) (List.map (fun m -> mexp_to_constr_expr m ds) ms)
+-  | MCtr (c, ms) -> c_app (c_constructor c) (List.map (fun m -> mexp_to_constr_expr m ds) ms)
++  | MApp (m, ms) -> c_app (mexp_to_constr_expr_scoped m ds) (List.map (fun m -> mexp_to_constr_expr_scoped m ds) ms)
++  | MCtr (c, ms) -> c_app (c_constructor c) (List.map (fun m -> mexp_to_constr_expr_scoped m ds) ms)
+   | MTyCtr (c, []) when c = ty_ctr_of_string "Set" -> c_Set
+   | MTyCtr (c, []) when c = ty_ctr_of_string "Prop" -> c_Prop
+   | MTyCtr (c, []) when c = ty_ctr_of_string "Type" -> c_Type 
+-  | MTyCtr (c, ms) -> c_app (c_ty_ctr c) (List.map (fun m -> mexp_to_constr_expr m ds) ms)
++  | MTyCtr (c, ms) -> c_app (c_ty_ctr c) (List.map (fun m -> mexp_to_constr_expr_scoped m ds) ms)
+   | MConst s -> cInject s
+   | MEscape e -> e
+-  | MMatch (m, pms) -> c_match (mexp_to_constr_expr m ds) (List.map (fun (p,m) -> (p, mexp_to_constr_expr m ds)) pms)
++  | MMatch (m, dependent, pms) ->
++      c_match (mexp_to_constr_expr_scoped m ds)
++        ?dependent:(Option.map (fun (name, pat, ret) -> name, pat, mexp_to_constr_expr_scoped ret ds) dependent)
++        (List.map (fun (p,m) -> p, mexp_to_constr_expr_scoped m ds) pms)
+   | MHole -> c_hole
+-  | MLet (v, m1, m2) -> c_let v (mexp_to_constr_expr m1 ds) (mexp_to_constr_expr m2 ds)
+-  | MBacktrack (default, ms, is_constrained, ds) -> c_backtrack ds is_constrained (mexp_to_constr_expr default ds) (List.map (fun case -> mexp_to_constr_expr case ds) ms)
+-  | MFun (vs, m) -> c_fun (List.map (fun (v,ty) -> v, option_map (fun ty -> mexp_to_constr_expr ty ds) ty) vs) (fun _ -> (mexp_to_constr_expr m ds))
++  | MLet (v, m1, m2) -> c_let v (mexp_to_constr_expr_scoped m1 ds) (mexp_to_constr_expr_scoped m2 ds)
++  | MBacktrack (default, ms, is_constrained, ds) -> c_backtrack ds is_constrained (mexp_to_constr_expr_scoped default ds) (List.map (fun case -> mexp_to_constr_expr_scoped case ds) ms)
++  | MFun (vs, m) -> c_fun (List.map (fun (v,ty) -> v, option_map (fun ty -> mexp_to_constr_expr_scoped ty ds) ty) vs) (fun _ -> (mexp_to_constr_expr_scoped m ds))
+   | MArrow (domain, codomain) ->
+-    CAst.make @@ CProdN ([c_assum (make_up_name_str "qc_arrow") (mexp_to_constr_expr domain ds)],
+-      mexp_to_constr_expr codomain ds)
++    CAst.make @@ CProdN ([c_assum (make_up_name_str "qc_arrow") (mexp_to_constr_expr_scoped domain ds)],
++      mexp_to_constr_expr_scoped codomain ds)
+   | MProd (binders, body) ->
+-    CAst.make @@ CProdN (List.map (fun (v, ty) -> c_assum v (mexp_to_constr_expr ty ds)) binders,
+-      mexp_to_constr_expr body ds)
++    CAst.make @@ CProdN (List.map (fun (v, ty) -> c_assum v (mexp_to_constr_expr_scoped ty ds)) binders,
++      mexp_to_constr_expr_scoped body ds)
+   | MFix (f, vs, m, ds) ->
+     let lid = CAst.make f in
+-    let args = List.map (fun (v,ty) -> c_assum v (mexp_to_constr_expr ty ds)) vs in
+-    CAst.make @@ CFix (lid, [Compat.fix_expr lid args c_hole (mexp_to_constr_expr m ds)])
++    let args = List.map (fun (v,ty) -> c_assum v (mexp_to_constr_expr_scoped ty ds)) vs in
++    CAst.make @@ CFix (lid, [Compat.fix_expr lid args c_hole (mexp_to_constr_expr_scoped m ds)])
+   | MMutFix (funs, v) ->
+     let funs = List.map (fun (f, vs, m, ds) -> 
+       let lid = CAst.make f in
+-      let args = List.map (fun (v,ty) -> c_assum v (mexp_to_constr_expr ty ds) ) vs in
+-      Compat.fix_expr lid args c_hole (mexp_to_constr_expr m ds)) funs in
++      let args = List.map (fun (v,ty) -> c_assum v (mexp_to_constr_expr_scoped ty ds) ) vs in
++      Compat.fix_expr lid args c_hole (mexp_to_constr_expr_scoped m ds)) funs in
+     CAst.make @@ CFix (CAst.make v, funs)
++
++let mexp_to_constr_expr me ds =
++  with_local_names (mexp_identifiers Names.Id.Set.empty me)
++    (fun () -> mexp_to_constr_expr_scoped me ds)
+ 
+ let rec mexp_to_string (me : mexp) : string =
+   match me with
+@@ -512,7 +569,7 @@
+   | MTyCtr (c, ms) -> Printf.sprintf "%s %s" (ty_ctr_to_string c) (String.concat " " (List.map mexp_to_string ms))
+   | MConst s -> s
+   | MEscape e -> constr_expr_to_string e
+-  | MMatch (m, pms) -> Printf.sprintf "match %s with %s" (mexp_to_string m) (String.concat " | " (List.map (fun (p,m) -> Printf.sprintf "%s -> %s" (pat_to_string p) (mexp_to_string m)) pms))
++  | MMatch (m, _, pms) -> Printf.sprintf "match %s with %s" (mexp_to_string m) (String.concat " | " (List.map (fun (p,m) -> Printf.sprintf "%s -> %s" (pat_to_string p) (mexp_to_string m)) pms))
+   | MHole -> "_"
+   | MLet (v, m1, m2) -> Printf.sprintf "let %s = %s in %s" (var_to_string v) (mexp_to_string m1) (mexp_to_string m2)
+   | MBacktrack (default, ms, is_constrained, ds) -> Printf.sprintf "backtrack %s %s %s %s" (mexp_to_string default) (String.concat " " (List.map mexp_to_string ms)) (if is_constrained then "true" else "false") (derive_sort_to_string ds)
+@@ -525,6 +582,37 @@
+       (String.concat " " (List.map (fun (v, ty) ->
+         Printf.sprintf "(%s : %s)" (var_to_string v) (mexp_to_string ty)) binders))
+       (mexp_to_string body)
++  | MFix (name, _, body, _) -> Printf.sprintf "fix %s := %s" (var_to_string name) (mexp_to_string body)
++  | MMutFix (arms, selected) -> Printf.sprintf "mutual-fix %s [%s]"
++      (var_to_string selected) (String.concat "; " (List.map (fun (v, _, _, _) -> var_to_string v) arms))
++
++let rec substitute_mexp mapping term =
++  match List.assoc_opt term mapping with Some replacement -> replacement | None ->
++  let go = substitute_mexp mapping in
++  let under names = substitute_mexp (List.filter (fun (old, _) -> match old with MId v -> not (List.mem v names) | _ -> true) mapping) in
++  match term with
++  | MApp (h, xs) -> MApp (go h, List.map go xs)
++  | MCtr (c, xs) -> MCtr (c, List.map go xs)
++  | MTyCtr (c, xs) -> MTyCtr (c, List.map go xs)
++  | MBind (sort, source, names, body) -> MBind (sort, go source, names, under names body)
++  | MRet t -> MRet (go t)
++  | MLet (v, t, body) -> MLet (v, go t, under [v] body)
++  | MFun (binders, body) -> MFun (List.map (fun (p, ty) -> p, Option.map go ty) binders,
++      under (List.concat_map (fun (p, _) -> pat_vars p) binders) body)
++  | MProd (binders, body) -> MProd (List.map (fun (v, ty) -> v, go ty) binders, under (List.map fst binders) body)
++  | MMatch (t, dep, branches) -> MMatch (go t, Option.map (fun (name, pat, ret) ->
++      name, pat, under (pat_vars pat @ Stdlib.Option.to_list name) ret) dep,
++      List.map (fun (pat, body) -> pat, under (pat_vars pat) body) branches)
++  | MBacktrack (first, leaves, constrained, ds) -> MBacktrack (go first, List.map go leaves, constrained, ds)
++  | MArrow (a, b) -> MArrow (go a, go b)
++  | MFix (name, binders, body, ds) -> MFix (name, List.map (fun (v, t) -> v, go t) binders,
++      under (name :: List.map fst binders) body, ds)
++  | MMutFix (arms, selected) ->
++      let names = List.map (fun (v, _, _, _) -> v) arms in
++      MMutFix (List.map (fun (v, binders, body, ds) -> v, List.map (fun (v, t) -> v, go t) binders,
++        under (names @ List.map fst binders) body, ds) arms, selected)
++  | MId _ | MConst _ | MEscape _ | MHole | MFail | MOutOfFuel -> term
++
+ 
+ let prod_sort_to_monad_sort (ps : producer_sort) : monad_sort =
+   match ps with
+@@ -566,6 +654,43 @@
+     is_singleton c && List.for_all total_pat ps
+   | PParam | PWild | PVar _ -> true
+ 
++let convoy_match context result_type v pat continuation =
++  with_local_names (mexp_identifiers
++    (pattern_identifiers (Names.Id.Set.add v
++      (mexp_binder_identifiers Names.Id.Set.empty context)) pat)
++    (match result_type with None -> continuation | Some ty -> MArrow (ty, continuation))) (fun () ->
++  let ordinary () = MMatch (MId v, None,
++    (pat, continuation) :: if total_pat pat then [] else [PWild, MFail]) in
++  match List.assoc_opt v context, result_type with
++  | Some (MTyCtr (family, args)), Some result_type ->
++      (match Nametab.locate family with
++      | Names.GlobRef.IndRef (mind, _) ->
++          let mib = Environ.lookup_mind mind (Global.env ()) in
++          let nparams = mib.Declarations.mind_nparams in
++          if List.length args <= nparams then ordinary () else
++          let indices = List.mapi (fun i arg -> i, arg) args |> List.filter (fun (i, _) -> i >= nparams) in
++          let mapping = List.map (fun (_, arg) -> arg, MId (make_up_name_str "qc_index")) indices in
++          let in_pattern = PCtr (family, List.init nparams (fun _ -> PWild) @
++            List.map (fun (_, fresh) -> match fresh with MId v -> PVar v | _ -> assert false) mapping) in
++          let is_index v = List.exists (fun (arg, _) -> arg = MId v) mapping in
++          let convoy = List.filter (fun (u, _) -> u <> v && not (is_index u)) context in
++          let ret = match convoy with
++            | [] -> substitute_mexp mapping result_type
++            | _ -> MProd (List.map (fun (u, ty) -> u, substitute_mexp mapping ty) convoy,
++                substitute_mexp mapping result_type) in
++          let rec term_of_pattern = function
++            | PVar v -> MId v | PWild | PParam -> MHole
++            | PCtr (c, ps) -> MCtr (c, List.map term_of_pattern ps) in
++          let body = substitute_mexp [MId v, term_of_pattern pat] continuation in
++          let lambda body = match convoy with [] -> body
++            | _ -> MFun (List.map (fun (u, _) -> PVar u, None) convoy, body) in
++          let branches = (pat, lambda body) :: if total_pat pat then [] else [PWild, lambda MFail] in
++          let matched = MMatch (MId v, Some (Some (make_up_name_str "qc_scrutinee"), in_pattern, ret), branches) in
++          if convoy = [] then matched else MApp (matched, List.map (fun (u, _) -> MId u) convoy)
++      | _ -> ordinary () | exception Not_found -> ordinary ())
++  | _ -> ordinary ()
++  )
++
+ let rec_call fuel r child_size args =
+   MApp (MId r, fuel :: MId (var_of_string "init_size") :: child_size :: List.map product_free_rocq_type_to_mexp args)
+ 
+@@ -584,7 +709,7 @@
+   | SrcMutrec (rec_f, args) -> mut_rec_call mfuel rec_f child_sz args
+   | SrcDef (def_f, args) -> def_call def_fuel def_f args
+ 
+-let schedule_step_to_mexp (step : schedule_step) mfuel (def_fuel : mexp) (child_sz : mexp) : mexp -> mexp = fun k ->
++let schedule_step_to_mexp ?(context=[]) ?result_type (step : schedule_step) mfuel (def_fuel : mexp) (child_sz : mexp) : mexp -> mexp = fun k ->
+   match step with
+   | S_UC (v, prod, ps, _) -> 
+     let producer = unconstrained_source ps prod mfuel def_fuel child_sz in
+@@ -604,11 +729,7 @@
+       | SrcMutrec (rec_f, args) -> mut_rec_call mfuel rec_f child_sz args
+       | SrcDef (def_f, args) -> def_call def_fuel def_f args) in
+     MBind (MC, (if pol then checker else m_negb_opt checker), [], k)
+-  | S_Match (v, p) -> 
+-    if total_pat p then
+-      MMatch (MId v, [(p, k)])
+-    else
+-      MMatch (MId v, [(p, k); (PWild, MFail)])
++  | S_Match (v, p) -> convoy_match context result_type v p k
+   | S_Let (v, c) -> MLet (v, product_free_rocq_type_to_mexp c, k)
+ 
+ (* Theorem = producer composed with a checker *)
+@@ -682,7 +803,7 @@
+   | D_Check -> traced_thunk body
+ 
+ (* Rewrite the above schedule_to_mexp as a fold*)
+-let schedule_to_mexp ?(trace_label="theorem") ((steps, s_sort) : schedule) (mfuel : mexp) (def_fuel : mexp) (child_sz : mexp) : mexp =
++let schedule_to_mexp ?(context=[]) ?result_type ?(trace_label="theorem") ((steps, s_sort) : schedule) (mfuel : mexp) (def_fuel : mexp) (child_sz : mexp) : mexp =
+   let finally = match s_sort with
+     | ProducerSchedule (is_constrained, ps, concl_outputs) -> MRet ((if is_constrained then m_Some MHole else (fun x -> x)) @@ product_free_rocq_type_to_mexp concl_outputs)
+     | CheckerSchedule -> MRet (m_Some m_bool m_true)
+@@ -718,7 +839,7 @@
+                 MApp (MConst "QuickChick.Decidability.theoremHypCheck", [hyp; MHole; m_fuel])) in
+         let paired = MApp (MConst "Coq.Init.Datatypes.pair", [MHole; MHole; producer; check]) in
+         MBind (MGOptShrink, paired, vars, acc)
+-    | _ -> schedule_step_to_mexp schd mfuel def_fuel child_sz acc in
++    | _ -> schedule_step_to_mexp ~context ?result_type schd mfuel def_fuel child_sz acc in
+     if tracing then source_order_trace_body
+       (source_order_event "exec" trace_label ds index schd) ds body else body)
+     (List.mapi (fun index step -> index, step) steps) finally
+@@ -905,9 +1026,12 @@
+   | SrcRec (_, args) -> SrcRec (recursive_name, args)
+   | other -> other)
+ 
+-let inductive_schedule_to_mexp ?fuel_zero_body (is : inductive_schedule) (ds : derive_sort) (is_constrained : bool) : mexp =
++let inductive_schedule_to_mexp ?result_type ?fuel_zero_body (is : inductive_schedule) (ds : derive_sort) (is_constrained : bool) : mexp =
+   let recursive_name = fresh_name "qc_recursive" in
+    let (name, inputs, param_deps, base_scheds, rec_scheds) = bind_recursive_source recursive_name is in
++  let param_binders = List.concat_map (fun (v, classes) ->
++    List.map (fun ty -> make_up_name_str ("H" ^ var_to_string v), ty) classes) param_deps in
++  let context = inputs @ param_binders in
+   Error.msg_debug (str ("Compiling inductive schedule: " ^ name) ++ fnl());
+   if ds = D_Thm && name = "theorem" then begin
+     let thm_mexp = 
+@@ -925,15 +1049,13 @@
+     match rec_scheds with
+     | [] -> MFun ([PVar (fuel_var), Some (MConst "Coq.Init.Datatypes.nat"); PVar (var_of_string "init_size"), Some (MConst "Coq.Init.Datatypes.nat"); PVar (var_of_string "size"), Some (MConst "Coq.Init.Datatypes.nat")] 
+                     @ List.map (fun (i,ty) -> PVar i, Some ty) inputs @ 
+-                    List.concat_map (fun (v, typeclasses) -> 
+-                      List.map (fun ty -> PVar (fresh_name ("H" ^ var_to_string v)), Some ty) typeclasses) param_deps,
++                    List.map (fun (v, ty) -> PVar v, Some ty) param_binders,
+                   base_k)
+     | _ -> 
+       MFix (recursive_name, (fuel_var, nat_ty) :: (var_of_string "init_size", nat_ty) :: (var_of_string "size", nat_ty) :: inputs @ 
+-        List.concat_map (fun (v, typeclasses) -> 
+-          List.map (fun ty -> fresh_name ("H" ^ var_to_string v), ty) typeclasses) param_deps,
++        param_binders,
+       
+-        MMatch (MId fuel_var, 
++        MMatch (MId fuel_var, None, 
+                 [
+                   (PCtr (constructor_of_string "Coq.Init.Datatypes.O", []), 
+                     base_k);
+@@ -942,7 +1064,7 @@
+                 ]), ds) in
+   let match_pats inp_pats (k : mexp) =
+     List.fold_left (fun acc (v, pat) -> 
+-      MMatch (MId v, (pat, acc) :: (if total_pat pat then [] else [(PWild, MFail)]))
++      MMatch (MId v, None, (pat, acc) :: (if total_pat pat then [] else [(PWild, MFail)]))
+     ) k inp_pats in
+   let rec_count = rec_count_schedule in
+   let base_backtrack = 
+@@ -950,15 +1072,15 @@
+     List.map (fun (s, inp_pats, _, weight, ctr) ->
+       let k = rec_count s in
+       let sz' = child_size (MId (var_of_string "size")) k in
+-      backtrack_decoration ~weight ds Base (match_pats inp_pats (MLet (var_of_string "size'", sz', schedule_to_mexp ?trace_label:ctr s (MId fuel_var) fuel_init_size sz')))) base_scheds @ add_on in
++      backtrack_decoration ~weight ds Base (match_pats inp_pats (MLet (var_of_string "size'", sz', schedule_to_mexp ~context ?result_type ?trace_label:ctr s (MId fuel_var) fuel_init_size sz')))) base_scheds @ add_on in
+   let base_backtrack_for_all = List.map (fun (s, inp_pats, _, weight, ctr) ->
+     let k = rec_count s in
+     let sz' = child_size (MId (var_of_string "size")) k in
+-    backtrack_decoration ~weight ds Base (match_pats inp_pats (MLet (var_of_string "size'", sz', schedule_to_mexp ?trace_label:ctr s (MId fuel_var) fuel_init_size sz')))) base_scheds in
++    backtrack_decoration ~weight ds Base (match_pats inp_pats (MLet (var_of_string "size'", sz', schedule_to_mexp ~context ?result_type ?trace_label:ctr s (MId fuel_var) fuel_init_size sz')))) base_scheds in
+   let rec_backtrack = List.map (fun (s, inp_pats, _, weight, ctr) ->
+     let k = rec_count s in
+     let sz' = child_size (MId (var_of_string "size")) k in
+-    backtrack_decoration ~weight ds Rec (match_pats inp_pats (MLet (var_of_string "size'", sz', schedule_to_mexp ?trace_label:ctr s fuel_sizem fuel_init_size sz')))) rec_scheds in
++    backtrack_decoration ~weight ds Rec (match_pats inp_pats (MLet (var_of_string "size'", sz', schedule_to_mexp ~context ?result_type ?trace_label:ctr s fuel_sizem fuel_init_size sz')))) rec_scheds in
+   let all_backtrack = base_backtrack_for_all @ rec_backtrack in
+   let fun_name = var_of_string (name ^ derive_sort_to_string ds) in
+   let final_let fixp = 
+@@ -974,18 +1096,18 @@
+     | (s, inp_pats, _, _, ctr) :: _, _ ->
+       let k = rec_count s in
+       let sz' = child_size (MId (var_of_string "size")) k in
+-      match_pats inp_pats (MLet (var_of_string "size'", sz', schedule_to_mexp ?trace_label:ctr s (MId fuel_var) fuel_init_size sz')) in
++      match_pats inp_pats (MLet (var_of_string "size'", sz', schedule_to_mexp ~context ?result_type ?trace_label:ctr s (MId fuel_var) fuel_init_size sz')) in
+   
+   final_let (prelude (MBacktrack (first, base_backtrack, is_constrained, ds)) (MBacktrack (first, all_backtrack, is_constrained, ds)) rec_scheds)
+  end
+ 
+-let inductive_schedule_with_dependencies_to_mexp unconstrained_inds (ind_schds : (inductive_schedule * derive_sort * is_constrained) list) (output_ind_schd_name : string) : mexp =
++let inductive_schedule_with_dependencies_to_mexp ?(result_types=[]) unconstrained_inds (ind_schds : (inductive_schedule * derive_sort * is_constrained) list) (output_ind_schd_name : string) : mexp =
+   let match_pats inp_pats (k : mexp) =
+     List.fold_left (fun acc (v, pat) -> 
+-      MMatch (MId v, (pat, acc) :: (if total_pat pat then [] else [(PWild, MFail)]))
++      MMatch (MId v, None, (pat, acc) :: (if total_pat pat then [] else [(PWild, MFail)]))
+     ) k inp_pats in
+   let prelude base_k all_k = 
+-  MMatch (MId fuel_var, 
++  MMatch (MId fuel_var, None, 
+           [
+             (PCtr (constructor_of_string "Coq.Init.Datatypes.O", []), 
+               base_k);
+@@ -1028,7 +1150,9 @@
+       | MApp (f, args) -> MApp (go f, List.map go args)
+       | MCtr (c, args) -> MCtr (c, List.map go args)
+       | MTyCtr (c, args) -> MTyCtr (c, List.map go args)
+-      | MMatch (m1, cases) -> MMatch (go m1, List.map (fun (p, k) -> p, go k) cases)
++      | MMatch (m1, dep, cases) -> MMatch (go m1,
++          Option.map (fun (name, pat, ret) -> name, pat, go ret) dep,
++          List.map (fun (p, k) -> p, go k) cases)
+       | MLet (v, m1, k) -> MLet (v, go m1, go k)
+       | MBacktrack (d, cases, c, ds) -> MBacktrack (go d, List.map go cases, c, ds)
+       | MFun (bs, k) -> MFun (bs, go k)
+@@ -1077,7 +1201,7 @@
+     end
+     else 
+     let mexp = 
+-      (match inductive_schedule_to_mexp ?fuel_zero_body is ds is_constrained with
++      (match inductive_schedule_to_mexp ?result_type:(List.assoc_opt ind_schd_name result_types) ?fuel_zero_body is ds is_constrained with
+       | MLet (fun_name, fixp, MFun (_,_)) -> 
+         MLet (fun_name, fixp, 
+           (MApp (MId fun_name,
+@@ -1091,7 +1215,7 @@
+   in
+ 
+   let unconstrained_ind_mexp k = List.fold_left (fun acc ((ind_schd_name,_,_,_,_) as is, ds, is_constrained) -> 
+-    let mexp = inductive_schedule_to_mexp is ds is_constrained in
++    let mexp = inductive_schedule_to_mexp ?result_type:(List.assoc_opt ind_schd_name result_types) is ds is_constrained in
+     MLet (var_of_string ind_schd_name, mexp, acc)) k unconstrained_inds in
+ 
+   unconstrained_ind_mexp (MLet (var_of_string output_ind_schd_name, MMutFix (List.map dependency_mexp ind_schds, var_of_string output_ind_schd_name), 
+@@ -1138,19 +1262,19 @@
+ 
+   name, inputs, param_deps, new_base_scheds, new_rec_scheds @ new_mutrec_scheds
+ 
+-let inductive_schedules_to_def_mexps (components : (inductive_schedule * derive_sort * is_constrained) list list) (output_ind_schd_name : string) : (var * mexp * derive_sort) list list =
++let inductive_schedules_to_def_mexps ?(result_types=[]) (components : (inductive_schedule * derive_sort * is_constrained) list list) (output_ind_schd_name : string) : (var * mexp * derive_sort) list list =
+   let handle_component comp =
+     msg_debug (str "Handling component" ++ fnl());
+     msg_debug (int (List.length comp) ++ fnl());
+     match comp with
+     | [(is, ds, is_constrained)] -> 
+       let name = match is with (n,_,_,_,_) -> n in
+-      let body = inductive_schedule_to_mexp is ds is_constrained in
++      let body = inductive_schedule_to_mexp ?result_type:(List.assoc_opt name result_types) is ds is_constrained in
+       [var_of_string name, body, ds]
+     | _ -> 
+       let names = List.map (fun (is,_,_) -> match is with (n,_,_,_,_) -> n) comp in
+       let comp = List.map (fun (is, ds, is_constrained) -> turn_def_calls_into_mutrec_calls is names, ds, is_constrained) comp in
+-      let mut_body = inductive_schedule_with_dependencies_to_mexp [] comp "placeholder" in 
++      let mut_body = inductive_schedule_with_dependencies_to_mexp ~result_types [] comp "placeholder" in 
+       let update_name n = function 
+         | MLet (name, MMutFix (funs, _), ds) -> MLet (name, MMutFix (funs, var_of_string n), ds)
+         | _ -> failwith "Expected a MLet with MMutFix body" in
+@@ -1161,8 +1285,8 @@
+         (*name, MFun (List.map (fun (x,t) -> PVar x, Some t) arg_tys, body), ds in *)
+   List.map handle_component components
+ 
+-let inductive_schedules_to_def_constr_exprs (components : (inductive_schedule * derive_sort * is_constrained) list list) (output_ind_schd_name : string) : (var * constr_expr) list list =
+-  let mexp_components = inductive_schedules_to_def_mexps components output_ind_schd_name in
++let inductive_schedules_to_def_constr_exprs ?(result_types=[]) (components : (inductive_schedule * derive_sort * is_constrained) list list) (output_ind_schd_name : string) : (var * constr_expr) list list =
++  let mexp_components = inductive_schedules_to_def_mexps ~result_types components output_ind_schd_name in
+ 
+   let handle_component comp =
+     List.map (fun (v, m, ds) -> v, mexp_to_constr_expr m ds) comp in
+@@ -1218,7 +1342,7 @@
+ 
+   let rec parse_pair_matches (ins : var list) (matches : rocq_constr) : (var list * rocq_constr) option =
+     match matches with
+-    | DMatch (DTyVar disc, [(PCtr (pair_c, [_;_;PVar x;PVar y]), next_match)]) when is_rocq_path (constructor_to_string pair_c) "Coq.Init.Datatypes.pair" -> 
++    | DMatch (DTyVar disc, _, [(PCtr (pair_c, [_;_;PVar x;PVar y]), next_match)]) when is_rocq_path (constructor_to_string pair_c) "Coq.Init.Datatypes.pair" -> 
+       let remove_disc = List.filter (fun v -> not (String.equal (var_to_string v) (ty_param_to_string disc))) ins in
+       parse_pair_matches (y :: x :: remove_disc) next_match
+     | DTyCtr (ind_relation, args) as concl -> Some (List.rev ins, concl)
+--- a/plugin/scheduleContext.ml.cppo
++++ b/plugin/scheduleContext.ml.cppo
+@@ -65,11 +65,13 @@
+ (* Keep lookup variables rigid after elaboration. In particular, type parameters
+    are bindings, not unification holes that a concrete instance may specialize. *)
+ let schedule_inputs = ref []
+-
+-let with_schedule_inputs inputs f =
+-  let previous = !schedule_inputs in
++let schedule_abstract_inputs = ref []
++
++let with_schedule_inputs ?abstract_inputs inputs f =
++  let previous = !schedule_inputs and previous_abstract = !schedule_abstract_inputs in
+   schedule_inputs := inputs;
+-  Fun.protect ~finally:(fun () -> schedule_inputs := previous) f
++  schedule_abstract_inputs := Stdlib.Option.value ~default:inputs abstract_inputs;
++  Fun.protect ~finally:(fun () -> schedule_inputs := previous; schedule_abstract_inputs := previous_abstract) f
+ 
+ let rec obligation_variables = function
+   | DTyVar v | DTyParam v -> [v]
+@@ -81,12 +83,13 @@
+   | DLambda (v, domain, body) | DProd ((v, domain), body) ->
+     obligation_variables domain @ List.filter (fun u -> u <> v) (obligation_variables body)
+   | DArrow (domain, body) -> obligation_variables domain @ obligation_variables body
+-  | DMatch (scrutinee, branches) ->
++  | DMatch (scrutinee, motive, branches) ->
+     let rec bound = function
+       | PVar v -> [v]
+       | PCtr (_, ps) -> List.concat_map bound ps
+       | PParam | PWild -> [] in
+-    obligation_variables scrutinee @ List.concat_map (fun (p, body) ->
++    obligation_variables scrutinee @
++    Stdlib.Option.fold ~none:[] ~some:obligation_variables motive @ List.concat_map (fun (p, body) ->
+       let vs = bound p in
+       List.filter (fun u -> not (List.mem u vs)) (obligation_variables body)) branches
+ 
+@@ -162,11 +165,10 @@
+    Concrete missing instances are never turned into generic assumptions. *)
+ let instance_requirements ?(allow_root=false) env sigma goal names =
+   let goal = Reductionops.nf_betaiotazeta env sigma goal in
+-  let allowed = List.map (fun (v,_) ->
+-    try List.assoc v names with Not_found -> v) !schedule_inputs in
++  let abstract_allowed = List.map (fun (v, _) -> try List.assoc v names with Not_found -> v) !schedule_abstract_inputs in
+   let abstract_types = List.filter_map (fun d ->
+     let id = Context.Named.Declaration.get_id d in
+-    if List.mem id allowed && Constr.isSort (Context.Named.Declaration.get_type d)
++    if List.mem id abstract_allowed && Constr.isSort (Context.Named.Declaration.get_type d)
+     then Some id else None) (Environ.named_context env) in
+   let variables sigma term =
+     let ids = ref Names.Id.Set.empty in
+@@ -178,7 +180,7 @@
+     not (Evarutil.has_undefined_evars sigma ty) &&
+     let vars = variables sigma ty in
+     List.exists (fun v -> List.mem v abstract_types) vars &&
+-    List.for_all (fun v -> List.mem v allowed) vars &&
++    List.for_all (fun v -> List.mem v abstract_allowed) vars &&
+     (* Missing checkers are derivation work, not assumptions about propositions.
+        Type requirements may still contain fixed term indices, e.g. C (vec A n). *)
+     let (_, args) = Typeclasses.dest_class_app env sigma ty in
+@@ -324,8 +326,9 @@
+     | DCtr (c, args) -> add "(K "; qualid c; List.iter constr args; add ")"
+     | DTyVar v -> add "(V "; var v; add ")"
+     | DApp (h, args) -> add "(A "; constr h; List.iter constr args; add ")"
+-    | DMatch (scrutinee, branches) ->
++    | DMatch (scrutinee, motive, branches) ->
+       add "(M "; constr scrutinee;
++      (match motive with None -> add "implicit " | Some p -> add "return "; constr p);
+       List.iter (fun (p, c) -> pat p; constr c) branches; add ")"
+     | DNot p -> add "(N "; constr p; add ")"
+     | DHole -> add "? " in
+@@ -344,8 +347,8 @@
+     | DArrow (a, c) | DLambda (_, a, c) | DProd ((_, a), c) -> refs_constr a; refs_constr c
+     | DTyCtr (q, args) | DCtr (q, args) -> refer q; List.iter refs_constr args
+     | DApp (h, args) -> List.iter refs_constr (h :: args)
+-    | DMatch (scrutinee, branches) ->
+-      refs_constr scrutinee; List.iter (fun (p, c) -> refs_pat p; refs_constr c) branches
++    | DMatch (scrutinee, motive, branches) ->
++      refs_constr scrutinee; Stdlib.Option.iter refs_constr motive; List.iter (fun (p, c) -> refs_pat p; refs_constr c) branches
+     | DNot p -> refs_constr p
+     | DTyParam _ | DTyVar _ | DHole -> ()
+   and refs_pat = function
+@@ -481,6 +484,124 @@
+     EConstr.iter sigma visit t in
+   visit ty; EConstr.Vars.closed0 sigma ty && not !found
+ 
++(* Closed algebraic equality reuses QuickChick's existing Dec_Eq instances.
++   Native mutual decision functions supply recursive dictionaries; each
++   constructor field is compared directly, without repeated whole-type cases.
++   The availability probe rolls back every declaration and hint. *)
++exception Native_equality_unavailable
++
++let native_eq_parse text = Procq.parse_string Procq.Constr.lconstr text
++
++let native_eq_declare name expression =
++  let env = Global.env () in
++  let sigma, body = Constrintern.interp_constr_evars env (Evd.from_env env) expression in
++  Pretyping.check_evars env sigma body;
++  Declare.declare_definition
++    ~info:(Declare.Info.make ~poly:(Compat.current_poly ()) ())
++    ~cinfo:(Declare.CInfo.make ~name ~typ:None ()) ~opaque:false ~body sigma
++
++let native_eq_prepare ty =
++  let visited = Hashtbl.create 32 in
++  let resolving expression =
++    try
++      let env = Global.env () in
++      let sigma, term = Constrintern.interp_constr_evars env (Evd.from_env env) (native_eq_parse expression) in
++      not (Evarutil.has_undefined_evars sigma term)
++    with e when CErrors.noncritical e -> false in
++  let rec visit_mind mind =
++    let key = Names.MutInd.to_string mind in
++    if not (Hashtbl.mem visited key) then begin
++      Hashtbl.add visited key ();
++      let env = Global.env () in
++      let mib = Environ.lookup_mind mind env in
++      let packets = Array.to_list mib.Declarations.mind_packets in
++      let params = match oib_to_unparameterized_relation ~abstract_calls:false (mind, 0) (List.hd packets) with
++        | Some (_, params, _, _) when List.length params = mib.Declarations.mind_nparams -> params
++        | _ -> raise Native_equality_unavailable in
++      if List.exists (fun oib ->
++        List.length (List.filter Context.Rel.Declaration.is_local_assum oib.Declarations.mind_arity_ctxt)
++          <> mib.Declarations.mind_nparams) packets then raise Native_equality_unavailable;
++      let param_names = List.map (fun (v, _) -> var_to_string v) params in
++      let dictionary_names = List.mapi (fun i _ -> "qc_parameter_eq_" ^ string_of_int i) params in
++      let prefix = String.concat " " (List.map (fun (v, sort) ->
++        Printf.sprintf "(%s : %s)" (var_to_string v) (rocq_constr_to_string sort)) params @
++        List.map2 (fun p h -> Printf.sprintf "(%s : QuickChick.Decidability.Dec_Eq %s)" h p) param_names dictionary_names) in
++      let arguments = String.concat " " param_names in
++      let actuals = String.concat " " (param_names @ dictionary_names) in
++      let types = List.mapi (fun i _ ->
++        let ind = (mind, i) in
++        let name = Libnames.qualid_of_path (Nametab.path_of_global (Names.GlobRef.IndRef ind)) in
++        Printf.sprintf "(%s %s)" (Libnames.string_of_qualid name) arguments) packets in
++      let generic_goal typ = (if prefix = "" then "" else "fun " ^ prefix ^ " => ") ^
++        "(ltac:(typeclasses eauto) : QuickChick.Decidability.Dec_Eq " ^ typ ^ ")" in
++      if not (List.for_all (fun typ -> resolving (generic_goal typ)) types) then begin
++        (* Dependencies precede the family. Uniform container instances such
++           as list are already available and are reused without rederiving. *)
++        let constants = Hashtbl.create 16 in
++        let rec visit term = match Constr.kind term with
++          | Constr.Ind ((dependency, _), _) when not (Names.MutInd.CanOrd.equal dependency mind) -> visit_mind dependency
++          | Constr.Const (constant, instance) ->
++              let name = Names.Constant.to_string constant in
++              if not (Hashtbl.mem constants name) then begin
++                Hashtbl.add constants name ();
++                let env = Global.env () in
++                let typ = (Environ.lookup_constant constant env).Declarations.const_type in
++                if Reductionops.is_arity env (Evd.from_env env) (EConstr.of_constr typ) then
++                  Option.iter visit (Environ.constant_opt_value_in env (constant, instance))
++              end
++          | _ -> Constr.iter visit term in
++        List.iter (fun oib -> Array.iter (fun (context, result) ->
++          visit (Term.it_mkProd_or_LetIn result context)) oib.Declarations.mind_nf_lc) packets;
++        let functions = List.map (fun _ -> make_up_name_str "qc_eq_function") packets in
++        let function_names = List.map var_to_string functions in
++        let dictionaries = String.concat " " (List.mapi (fun i typ ->
++          Printf.sprintf "pose ({| QuickChick.Decidability.dec_eq := %s %s |} : QuickChick.Decidability.Dec_Eq %s) as qc_recursive_eq_%d;"
++            (List.nth function_names i) actuals typ i) types) in
++        let arms = List.mapi (fun i typ -> Printf.sprintf
++          "%s %s (qc_left qc_right : %s) {struct qc_left} : {qc_left = qc_right} + {qc_left <> qc_right} := ltac:(%s destruct qc_left; destruct qc_right; QuickChick.DerivedProofs.qc_native_constructor_equality)"
++          (List.nth function_names i) prefix typ dictionaries) types in
++        let expression = native_eq_parse ("fix " ^ String.concat " with " arms ^ " for " ^ List.hd function_names) in
++        let arms = match expression.CAst.v with Constrexpr.CFix (_, arms) -> arms | _ -> raise Native_equality_unavailable in
++        let orders, declarations = List.split (List.map (fun (name, _, order, binders, rtype, body) ->
++          order, Vernacexpr.{fname=name; univs=None; binders; rtype; body_def=Some body; notations=[]}) arms) in
++        let obligations, proof = ComFixpoint.do_mutually_recursive ~refine:false ~program_mode:false
++          ~kind:Decls.(IsDefinition Fixpoint) ~poly:(Compat.current_poly ())
++          (Vernacexpr.CFixRecOrder orders, declarations) in
++        (match obligations, proof with None, None -> () | _ -> raise Native_equality_unavailable);
++        List.iteri (fun i typ ->
++          let body = native_eq_parse ((if prefix = "" then "" else "fun " ^ prefix ^ " => ") ^
++            Printf.sprintf "({| QuickChick.Decidability.dec_eq := %s %s |} : QuickChick.Decidability.Dec_Eq %s)"
++              (List.nth function_names i) actuals typ) in
++          let name = make_up_name_str "qc_eq_dictionary" in
++          let reference = native_eq_declare name body in
++          Compat.existing_instance Hints.Local reference
++            (Some {Typeclasses.hint_priority=Some 42; hint_pattern=None})) types
++      end
++    end in
++  let env = Global.env () in
++  let sigma = Evd.from_env env in
++  let ty = Reductionops.whd_all env sigma ty in
++  let head, _ = Compat.edecompose_app sigma ty in
++  (match EConstr.kind sigma head with
++  | Constr.Ind ((mind, _), _) -> visit_mind mind
++  | _ -> raise Native_equality_unavailable)
++
++let native_eq_derivable sigma ty =
++  try Vernacstate.System.protect (fun () ->
++    (* Specializing a polymorphic dependency creates fresh universe levels
++       in its evar map. Make them visible for the temporary native proof;
++       the surrounding transaction rolls them back along with its helpers. *)
++    Global.push_context_set (Evd.universe_context_set sigma);
++    native_eq_prepare ty;
++    let env = Global.env () in
++    let sigma = Evd.from_env env in
++    let sigma, cls = Evd.fresh_global env sigma (dec_eq_class ()) in
++    match resolve_schedule_obligation env sigma (EConstr.mkApp (cls, [|ty|])) with
++    | Some (sigma, proof) -> not (Evarutil.has_undefined_evars sigma proof)
++    | None -> false) ()
++  with Native_equality_unavailable -> false
++     | e when CErrors.noncritical e -> false
++
+ (* Whether [dec_eq] proves Dec_Eq [ty] in [env], where [env] may assume
+    instances for other types as hypotheses. *)
+ let dec_eq_derivable env sigma ty =
+@@ -510,7 +631,7 @@
+        EConstr.to_constr sigma (EConstr.mkApp (cls, [| t |])))) env) env tys in
+   let env' = assume env sigma assumed in
+   if dec_eq_resolvable env' sigma ty then Some []
+-  else if dec_eq_derivable env' sigma ty then Some [ty]
++  else if dec_eq_derivable env' sigma ty || native_eq_derivable sigma ty then Some [ty]
+   else
+     let _, args = Compat.edecompose_app sigma ty in
+     let type_args = List.filter (fun arg ->
+@@ -526,17 +647,43 @@
+         dec_eq_resolvable (assume env sigma (assumed @ planned)) sigma ty -> Some planned
+     | _ -> None
+ 
+-(* The plan for an equality obligation that has no instance, cached per type. *)
++(* Closed equality requirements can also arrive by specializing a generic
++   dependency's Dec_Eq dictionary. Cache definitionally identical alias heads
++   together; retain the original type in the declaration plan. *)
++let closed_dec_eq_plan env sigma ty =
++  if not (closed_type sigma ty) then None else
++  let key = type_key env sigma (Reductionops.whd_all env sigma ty) in
++  let plan = match Hashtbl.find_opt dec_eq_plans key with
++    | Some plan -> plan
++    | None ->
++        let started = Sys.time () in
++        let plan = dec_eq_plan env sigma [] ty in
++        Hashtbl.replace dec_eq_plans key plan;
++        (if Sys.getenv_opt "QC_SCHEDULE_PROFILE" = Some "1" then
++          Feedback.msg_notice (str (Printf.sprintf
++            "[qc-equality-plan] type=%s cpu_seconds=%.6f available=%b"
++            key (Sys.time () -. started) (plan <> None))));
++        plan in
++  Some (key, plan, List.map (fun t -> type_key env sigma t, t) (Option.default [] plan))
++
++(* The plan for an equality obligation that has no instance. *)
+ let equality_plan env sigma goal =
+   match equality_type env sigma goal with
+-  | Some ty when closed_type sigma ty ->
+-    let key = type_key env sigma ty in
+-    let plan = match Hashtbl.find_opt dec_eq_plans key with
+-      | Some plan -> plan
+-      | None -> let plan = dec_eq_plan env sigma [] ty in
+-        Hashtbl.replace dec_eq_plans key plan; plan in
+-    Some (key, plan, List.map (fun t -> type_key env sigma t, t) (Option.default [] plan))
+-  | _ -> None
++  | Some ty -> closed_dec_eq_plan env sigma ty
++  | None -> None
++
++let plan_closed_equality_requirement env sigma goal =
++  let goal = Reductionops.nf_betaiotazeta env sigma goal in
++  match Typeclasses.dest_class_app env sigma goal with
++  | ((cls, _), [ty]) when Names.GlobRef.CanOrd.equal cls.Typeclasses.cl_impl (dec_eq_class ()) ->
++      (match closed_dec_eq_plan env sigma (EConstr.of_constr ty) with
++       | Some (_, Some _, typed) ->
++           List.iter (fun ((key, _) as entry) ->
++             if not (List.mem_assoc key !pending_dec_eq) then
++               pending_dec_eq := !pending_dec_eq @ [entry]) typed;
++           true
++       | _ -> false)
++  | _ -> false
+ 
+ let has_supplied_schedule_instance relation outputs ds constrained =
+   (* Cached like has_schedule_instance: by the obligation and inputs, within
+--- a/plugin/scheduleDerivation.ml.cppo
++++ b/plugin/scheduleDerivation.ml.cppo
+@@ -227,7 +227,7 @@
+   Error.msg_debug (str ("Inserting mutrec calls for inductive schedule: " ^ name) ++ fnl ());
+   let update add_holes (schedule, matches, binders, weight, ctr) =
+     let local_binders = List.filter (fun (v, _) -> not (List.mem_assoc v result_vars)) binders in
+-    with_schedule_inputs (result_vars @ local_binders) (fun () ->
++    with_schedule_inputs ~abstract_inputs:result_vars (result_vars @ local_binders) (fun () ->
+       let updated = insert_mutrec_calls ?within (schedule, matches) in
+       let schedule, matches = if add_holes then rec_calls_add_typeclass_holes updated param_deps else updated in
+       schedule, matches, binders, weight, ctr) in
+@@ -435,8 +435,8 @@
+                 (List.concat_map obligation_variables input_args) [] sort expression in
+               match instance_requirements ~allow_root:true env sigma goal names with
+               | Some needed -> needed
+-              | None when derived_in_component env sigma goal -> []
+-              | None -> CErrors.user_err (str ("QuickChick cannot propagate a dependency requirement into " ^ name)))
++              | None when derived_in_component env sigma goal || plan_closed_equality_requirement env sigma goal -> []
++              | None -> CErrors.user_err (str ("QuickChick cannot propagate a dependency requirement into " ^ name ^ ": ") ++ Printer.pr_econstr_env env sigma goal))
+               (List.concat_map snd requirements))
+         | _ -> existing in
+       let step_requirements = function
+@@ -448,7 +448,7 @@
+         | _ -> [] in
+       List.fold_left add [] (List.concat_map (fun ((steps,_),_,binders,_,_) ->
+         let binders = List.filter (fun (v, _) -> not (List.mem_assoc v inputs)) binders in
+-        with_schedule_inputs (inputs @ binders) (fun () ->
++        with_schedule_inputs ~abstract_inputs:inputs (inputs @ binders) (fun () ->
+           List.concat_map step_requirements steps)) (base @ recursive))) in
+   let rec fixed_point () =
+     let changed = ref false in
+@@ -729,7 +729,7 @@
+     | S_UC (v, SrcNonrec ty, _, _) :: rest -> (v, ty) :: typed_outputs rest
+     | S_ST (outputs, _, _) :: rest -> outputs @ typed_outputs rest
+     | _ :: rest -> typed_outputs rest in
+-  let needed = ref [] in
++  let needed = ref !pending_dec_eq in
+   let consider relation =
+     if not (has_schedule_instance relation [] D_Check true) then begin
+       let env, sigma, goal, _ = elaborate_obligation relation [] D_Check true in
+@@ -748,7 +748,7 @@
+       let locals = List.fold_left (fun acc (v, t) ->
+         if t = MHole || List.mem_assoc v inputs || List.mem_assoc v acc then acc else acc @ [v, t]) []
+         (binders @ List.map (fun (v, t) -> v, product_free_rocq_type_to_mexp t) (typed_outputs steps)) in
+-      with_schedule_inputs (inputs @ locals) (fun () ->
++      with_schedule_inputs ~abstract_inputs:inputs (inputs @ locals) (fun () ->
+         List.iter (function
+           | S_Check (SrcNonrec (DTyCtr (rel, _) as relation), _) when is_equality rel -> consider relation
+           | _ -> ()) steps;
+@@ -836,8 +836,40 @@
+   let others = List.filter (fun n -> n <> root) names in
+   Feedback.msg_notice (prlist_with_sep fnl explain_one (root :: others))
+ 
+-let derive_schedule ind ois ds opt =
++let schedule_result_types components =
++  List.concat_map (List.filter_map (fun ((name, inputs, _, _, _), ds, constrained) ->
++    if ds = D_Thm then None else
++    let ind, output_indices, _, _ = parse_ind_schd_name name in
++    let (_, params, _, arity) = ty_ctr_to_rocq_relation ind in
++    let formals = result_binders params arity in
++    let actuals = ref inputs and replacements = ref [] and outputs = ref [] in
++    let rec rename = function
++      | DTyVar v -> DTyVar (Stdlib.Option.value ~default:v (List.assoc_opt v !replacements))
++      | DTyParam v -> DTyParam (Stdlib.Option.value ~default:v (List.assoc_opt v !replacements))
++      | DTyCtr (c, xs) -> DTyCtr (c, List.map rename xs)
++      | DCtr (c, xs) -> DCtr (c, List.map rename xs)
++      | DApp (h, xs) -> DApp (rename h, List.map rename xs)
++      | t -> t in
++    List.iteri (fun i (v, ty) ->
++      if List.mem i output_indices then outputs := !outputs @ [product_free_rocq_type_to_mexp (rename ty)]
++      else match !actuals with
++      | (actual, _) :: rest -> replacements := (v, actual) :: !replacements; actuals := rest
++      | [] -> CErrors.anomaly (str "Missing input in schedule result type")) formals;
++    let value_type = if not constrained then MTyCtr (ind, List.map (fun (v, _) -> MId v) inputs)
++      else match !outputs with
++      | [] -> MConst "Coq.Init.Datatypes.unit"
++      | t :: ts -> List.fold_left (fun a b -> MTyCtr (ty_ctr_of_string "Coq.Init.Datatypes.prod", [a; b])) t ts in
++    let result = match ds with
++      | D_Check -> MTyCtr (ty_ctr_of_string "Coq.Init.Datatypes.option", [MConst "Coq.Init.Datatypes.bool"])
++      | D_Gen | D_Enum ->
++          let value_type = if constrained then MTyCtr (ty_ctr_of_string "Coq.Init.Datatypes.option", [value_type]) else value_type in
++          MApp (MConst (if ds = D_Gen then "QuickChick.Generators.G" else "QuickChick.Enumerators.E"), [value_type])
++      | D_Thm -> assert false in
++    Some (name, result))) components
++
++let derive_schedule ?(schedule_only=false) ind ois ds opt =
+   RocqRelation.with_local_names (RocqRelation.environment_identifiers ()) (fun () ->
++  let phase_started = Sys.time () in
+   match GenericLib.ind_reference_to_rocq_relations ind with
+     | Some (idx, rs) ->
+       reset_mode_memo ();
+@@ -866,13 +898,23 @@
+ 
+       if !explain_derivations then explain_modes ind_schd_name dependents inductive_dependency_map;
+ 
++      let schedule_done = Sys.time () in
++      if schedule_only then Feedback.msg_notice (str (Printf.sprintf
++        "[qc-schedule-phase] scheduling_done_cpu_seconds=%.6f" (schedule_done -. phase_started)));
+       let components = tarjan_schedules_by_name dependents inductive_dependency_map in
+-
+-      let schedules_pieces = inductive_schedules_to_def_constr_exprs components ind_schd_name in
++      if schedule_only then
++        Feedback.msg_notice (str (Printf.sprintf
++          "[qc-schedule-only] scheduling_cpu_seconds=%.6f propagation_cpu_seconds=%.6f nodes=%d scc_count=%d max_scc=%d"
++          (schedule_done -. phase_started) (Sys.time () -. schedule_done)
++          (List.fold_left (fun n c -> n + List.length c) 0 components) (List.length components)
++          (List.fold_left (fun n c -> max n (List.length c)) 0 components)))
++      else begin
++      let schedules_pieces = inductive_schedules_to_def_constr_exprs ~result_types:(schedule_result_types components) components ind_schd_name in
+ 
+       let requested = List.map (fun (name, _, _, _) -> ty_ctr_to_string name) rs in
+       define_schedule_components ~local:false ~requested components schedules_pieces;
+       msg_debug (int (List.length schedules_pieces) ++ str " Pieces defined" ++ fnl ())
++      end
+ 
+     | None -> failwith "Failed to parse inductive type "
+ 
+--- a/plugin/scheduleSearch.ml.cppo
++++ b/plugin/scheduleSearch.ml.cppo
+@@ -211,20 +211,20 @@
+ let constrained_output_cache = Hashtbl.create 64
+ let clear_constrained_output_cache () = Hashtbl.reset constrained_output_cache
+ 
+-let rec handle_constrained_outputs_advanced (hyp : rocq_constr) (output_vars : var list) : schedule_step list * rocq_constr * var list =
+-  let key = (hyp, output_vars) in
++let rec handle_constrained_outputs_advanced variables type_vars (hyp : rocq_constr) (output_vars : var list) : schedule_step list * rocq_constr * var list =
++  let key = (variables, type_vars, hyp, output_vars) in
+   match Hashtbl.find_opt constrained_output_cache key with
+   | Some result -> result
+   | None ->
+-    let result = handle_constrained_outputs_uncached hyp output_vars in
++    let result = handle_constrained_outputs_uncached variables type_vars hyp output_vars in
+     Hashtbl.add constrained_output_cache key result;
+     result
+ 
+-and handle_constrained_outputs_uncached (hyp : rocq_constr) (output_vars : var list) : schedule_step list * rocq_constr * var list =
++and handle_constrained_outputs_uncached variables type_vars (hyp : rocq_constr) (output_vars : var list) : schedule_step list * rocq_constr * var list =
+   match hyp with
+   | DTyCtr (ind, args) ->
+     let (matches, args', new_outputs) = split3 (List.map (fun arg -> 
+-      let variables = variables_in_hypothesis arg in
++      let value_variables = List.filter (fun v -> not (List.mem v type_vars)) (variables_in_hypothesis arg) in
+       match arg with
+       | DCtr (ctr_name,_) when value_variables <> [] && List.for_all (fun v -> List.mem v output_vars) value_variables -> 
+         let new_name = make_up_name_str ("v" ^ String.concat "_" (List.map var_to_string value_variables)) in
+@@ -261,7 +261,7 @@
+   match hyp with
+   | DTyCtr (ctor, args) ->
+     let output_positions = filter_mapi (fun i arg ->
+-      let vars = variables_in_hypothesis arg in
++      let vars = List.filter (fun v -> not (List.mem v type_vars)) (variables_in_hypothesis arg) in
+       if vars = [] then None else
+       let vars_subset_binding = List.for_all (fun v -> List.mem v binding) vars in
+       let vars_subset_type_vars = List.for_all (fun v -> List.mem v type_vars) vars in
+@@ -331,7 +331,7 @@
+           S_UC (v, src, prod_sort, false)
+         ) vars
+       | PS_Produce (output_vars, (_, hyp, _)) ->
+-        let (matches, hyp', new_outputs) = handle_constrained_outputs_advanced hyp output_vars in
++        let (matches, hyp', new_outputs) = handle_constrained_outputs_advanced variables type_vars hyp output_vars in
+         let typed_outputs = List.map (fun v -> (v, try List.assoc v variables with Not_found -> DHole)) new_outputs in
+         let is_rec = is_rec_call_advanced output_vars type_vars hyp rec_call in
+         if !debug_mode then
+--- a/plugin/scheduleSelection.ml.cppo
++++ b/plugin/scheduleSelection.ml.cppo
+@@ -20,9 +20,10 @@
+     | DTyCtr (_, args) | DCtr (_, args) -> List.fold_left identifiers used args
+     | DApp (head, args) -> List.fold_left identifiers (identifiers used head) args
+     | DNot body -> identifiers used body
+-    | DMatch (scrutinee, branches) -> List.fold_left (fun used (pat, body) ->
++    | DMatch (scrutinee, motive, branches) -> List.fold_left (fun used (pat, body) ->
+         identifiers (List.fold_left (fun used v -> Names.Id.Set.add v used)
+-          used (GenericLib.pat_vars pat)) body) (identifiers used scrutinee) branches
++          used (GenericLib.pat_vars pat)) body) (Stdlib.Option.fold ~none:used ~some:(identifiers used) motive |> fun used ->
++          identifiers used scrutinee) branches
+     | DHole -> used in
+   let used = List.fold_left (fun used (v, ty) ->
+     identifiers (Names.Id.Set.add v used) ty) Names.Id.Set.empty params in
+@@ -41,7 +42,8 @@
+     | DArrow (a,b) -> DArrow (rename names a, rename names b)
+     | DProd ((v,t), b) -> DProd ((v, rename names t), rename (List.remove_assoc v names) b)
+     | DLambda (v,t,b) -> DLambda (v, rename names t, rename (List.remove_assoc v names) b)
+-    | DMatch (t, branches) -> DMatch (rename names t, List.map (fun (pat, body) ->
++    | DMatch (t, motive, branches) -> DMatch (rename names t,
++        Option.map (rename names) motive, List.map (fun (pat, body) ->
+         pat, rename (List.filter (fun (v,_) -> not (List.mem v (GenericLib.pat_vars pat))) names) body) branches)
+     | (DTyParam _ | DHole) as t -> t in
+   let rec get_result_vars names = function
+@@ -267,7 +269,7 @@
+     | Some (_, Some _, _) -> ()
+     | Some (key, None, _) ->
+       report_once missing_instance_warning ("Dec_Eq " ^ parenthesize key);
+-      raise (Unavailable_mode ("equality on " ^ key))
++      raise (Unavailable_mode ("equality on " ^ key ^ "; premise: " ^ rocq_constr_to_string ty))
+     | None -> raise (Unavailable_mode ("equality " ^ rocq_constr_to_string ty))
+   end
+ 
+@@ -738,8 +740,14 @@
+   let constructor_inputs = List.filter_map (fun (name, ty) ->
+     if List.mem name known_inputs then None
+     else Some (name, product_free_rocq_type_to_mexp ty)) constructor_vars in
+-  with_schedule_inputs (!schedule_inputs @ constructor_inputs) (fun () ->
+-    match UnifyQC.type_to_schedules ~source_order:true typ (Some ind_name) (Some ctr_name)
++  let public_inputs = !schedule_inputs in
++  let resolved_inputs = ref constructor_inputs in
++  let on_binders binders =
++    resolved_inputs := List.filter_map (fun (name, ty) ->
++      if List.mem name known_inputs then None else Some (name, product_free_rocq_type_to_mexp ty)) binders;
++    schedule_inputs := public_inputs @ !resolved_inputs in
++  with_schedule_inputs ~abstract_inputs:public_inputs (public_inputs @ constructor_inputs) (fun () ->
++    match UnifyQC.type_to_schedules ~source_order:true ~on_binders typ (Some ind_name) (Some ctr_name)
+         result_vars output_vars ds opt with
+     | [((steps, sort), matches, eqs)] ->
+         (* Conclusion matching and its equalities are a preparation phase,
+@@ -751,7 +759,7 @@
+         (* This conservative legacy annotation keeps downstream metadata
+            compatible. It is never used to select or reorder a plan. *)
+         ctr_name,
+-          Some ((0, schedule, initial_mode_grade ds opt), constructor_inputs), None
++          Some ((0, schedule, initial_mode_grade ds opt), !resolved_inputs), None
+     | _ -> CErrors.user_err (str ("QuickChick source-order expected one plan for "
+         ^ constructor_to_string ctr_name)))
+ 
+--- a/plugin/scoringView.ml
++++ b/plugin/scoringView.ml
+@@ -103,10 +103,18 @@
+     let id, inner_scope = bind outer_scope name in
+     let* body, body_scope = quote_term ~global inner_scope body in
+     Ok (TLambda (id, domain, body), { outer_scope with next = body_scope.next })
+-  | DMatch (scrutinee, branches) ->
++  | DMatch (scrutinee, motive, branches) ->
+     let* scrutinee, scope = quote_term ~global scope scrutinee in
++    (* The policy view has no dependent-match constructor. Annotate its
++       match view with the quoted predicate, retaining scoped identities. *)
++    let* motive, scope = match motive with
++      | None -> Ok (None, scope)
++      | Some p -> let* p, scope = quote_term ~global scope p in Ok (Some p, scope) in
+     let rec loop next acc = function
+-      | [] -> Ok (TMatch (scrutinee, List.rev acc), { scope with next })
++      | [] ->
++        let view = TMatch (scrutinee, List.rev acc) in
++        Ok ((match motive with None -> view | Some p -> TApply (view, [p])),
++          { scope with next })
+       | (pattern, body) :: rest ->
+         let* pattern, branch_scope = quote_pattern ~global { scope with next } pattern in
+         let* body, branch_scope = quote_term ~global branch_scope body in
+@@ -142,8 +150,8 @@
+   | DArrow (domain, body) -> free_vars_term domain @ free_vars_term body
+   | DProd ((name, domain), body) | DLambda (name, domain, body) ->
+     free_vars_term domain @ List.filter ((<>) name) (free_vars_term body)
+-  | DMatch (head, branches) ->
+-    free_vars_term head @ List.concat_map (fun (pattern, body) ->
++  | DMatch (head, motive, branches) ->
++    free_vars_term head @ Stdlib.Option.fold ~none:[] ~some:free_vars_term motive @ List.concat_map (fun (pattern, body) ->
+       List.filter (fun name -> not (List.mem name (pat_vars pattern)))
+         (free_vars_term body)) branches
+   | DNot body -> free_vars_term body
+--- a/plugin/test_budget_aware_score.ml
++++ b/plugin/test_budget_aware_score.ml
+@@ -223,6 +223,81 @@
+     { B.empty with selectivity = 1 } < 0);
+   assert (tuple (B.best_of []) = (0, 1, 0, 0, 0, 0))
+ 
++(* Formal names avoid adversarial constructor/local IDs, even in nested types.
++   Replay the counter to ensure the first several candidates really collide. *)
++let () =
++  let module R = Quickchick_plugin.RocqRelation in
++  let module S = Quickchick_plugin.ScheduleSelection in
++  let saved = !(R.cnt) in
++  let candidates = List.init 8 (fun _ -> N.make_up_name_str "v_input") in
++  R.cnt := saved;
++  let input = v "input" in
++  let nat = relation "nat" [] in
++  let source = List.fold_right (fun name body ->
++      N.DProd ((name, nat), body)) candidates (relation "Copy" [variable "input"]) in
++  let arity = N.DProd ((input, nat), N.DArrow (variable "input", relation "Prop" [])) in
++  let formals = S.result_binders ~constructors:[N.constructor_of_string "copy", source] [] arity in
++  let first = fst (List.hd formals) in
++  assert (not (List.mem first candidates));
++  assert (snd (List.nth formals 1) = N.DTyVar first);
++  assert (fst (List.nth formals 1) <> first);
++  (* A caller bypassing result_binders must fail before overwriting FixedInput. *)
++  let collided = N.DProd ((input, nat), relation "Copy" [variable "input"]) in
++  let rejected = try
++    ignore (U.type_to_schedules collided None None [input, nat] [] N.D_Gen true);
++    false
++  with CErrors.UserError _ -> true in
++  assert rejected;
++  Printf.printf "formal-binder-freshness: collision retry, dependent substitution, map guard PASS\n"
++
++(* Exercise real rejected candidates rather than relying on a guessed counter
++   offset. Source IDs, residual pattern binders, nested returned names and
++   compiler convoy/arrow temporaries all share the reservation invariant. *)
++let () =
++  let module R = Quickchick_plugin.RocqRelation in
++  let module S = Quickchick_plugin.ScheduleSearch in
++  let module C = Quickchick_plugin.ScheduleCode in
++  let saved = !(R.cnt) in
++  let candidates = List.init 8 (fun _ -> R.make_up_name_str "eq_field") in
++  R.cnt := saved;
++  let rigid = v "rigid" in
++  let nat = R.DTyCtr (R.ty_ctr_of_string "nat", []) in
++  let variables = List.map (fun id -> id, nat) (rigid :: candidates) in
++  let subject = R.DCtr (R.constructor_of_string "Pair", [R.DTyVar rigid; R.DTyVar (List.hd candidates)]) in
++  let pat, checks, bound = S.constrained_pattern variables ((=) rigid) subject in
++  let fields = R.pattern_identifiers Names.Id.Set.empty pat in
++  assert (List.length checks = 1);
++  assert (bound = [List.hd candidates]);
++  assert (Names.Id.Set.cardinal fields = 2);
++  let residual = Names.Id.Set.choose (Names.Id.Set.remove (List.hd candidates) fields) in
++  assert (not (List.mem residual (rigid :: candidates)));
++  assert (!(R.local_name_scope) = None);
++  let prefixes = ["eq_scrutinee"; "eq_field"; "qc_index"; "qc_scrutinee";
++    "qc_view_arg"; "qc_view_index"; "qc_view_field"; "qc_view_handler";
++    "qc_view_scrutinee"; "qc_refined_input"; "source_order_size";
++    "source_order_seed"; "source_order_thunk"; "source_order_unit"] in
++  List.iter (fun prefix ->
++    let saved = !(R.cnt) in
++    let colliding = R.make_up_name_str prefix in R.cnt := saved;
++    R.with_local_names (Names.Id.Set.singleton colliding) (fun () ->
++      assert (R.make_up_name_str prefix <> colliding);
++      let nested = R.with_local_names Names.Id.Set.empty (fun () -> R.fresh_name "nested_returned") in
++      assert (R.fresh_name "nested_returned" <> nested));
++    assert (!(R.local_name_scope) = None)) prefixes;
++  (try R.with_local_names Names.Id.Set.empty (fun () ->
++    ignore (R.fresh_name "rejected"); raise Exit) with Exit -> ());
++  assert (!(R.local_name_scope) = None);
++  let saved = !(R.cnt) in
++  let candidate = R.make_up_name_str "qc_arrow" in R.cnt := saved;
++  let expression = C.MArrow (C.MConst "nat", C.MId candidate) in
++  let rendered = C.mexp_to_constr_expr expression C.D_Gen in
++  (match rendered.CAst.v with
++  | Constrexpr.CProdN ([Constrexpr.CLocalAssum ([name], _, _, _)], _) ->
++      assert (name.CAst.v <> Names.Name candidate)
++  | _ -> assert false);
++  assert (!(R.local_name_scope) = None);
++  Printf.printf "local-name-freshness: residual capture,14 temporary prefixes,nested lifetime,exception cleanup,arrow capture PASS\n"
++
+ (* Scheduling dependency collection must agree with the complete scoped IR,
+    including propositions embedded in computational constructor arguments. *)
+ let () =
+@@ -252,11 +327,11 @@
+   check (R.DProd ((x, var y), R.DNot (app (var x) (var z)))) [y; z];
+   check (R.DLambda (x, nat, R.DLambda (y, var x,
+     R.DNot (app (var y) (var z))))) [z];
+-  check (R.DMatch (var x, [R.PVar x, R.DNot (var x)])) [x];
+-  check (R.DMatch (var z, [R.PVar x, R.DNot (app (var x) (var y))])) [y; z];
+-  check (R.DMatch (nat, [R.PCtr (R.constructor_of_string "Some", [R.PVar x]),
++  check (R.DMatch (var x, None, [R.PVar x, R.DNot (var x)])) [x];
++  check (R.DMatch (var z, None, [R.PVar x, R.DNot (app (var x) (var y))])) [y; z];
++  check (R.DMatch (nat, None, [R.PCtr (R.constructor_of_string "Some", [R.PVar x]),
+     R.DNot (app (var x) (var y))])) [y];
+-  check (R.DMatch (nat, [R.PVar x, var x; R.PWild, R.DNot (var x)])) [x];
++  check (R.DMatch (nat, None, [R.PVar x, var x; R.PWild, R.DNot (var x)])) [x];
+   check (app (var x) (var x)) [x];
+   print_endline "scoped-dependencies:20 cases,all IR forms,negation,binder domains,branch scope PASS"
+ 
+@@ -267,10 +342,22 @@
+   let variable = R.DTyVar x in
+   let computed = [R.DNot variable; R.DArrow (variable, variable);
+     R.DProd ((x, variable), variable); R.DLambda (x, variable, variable);
+-    R.DApp (variable, []); R.DMatch (variable, [])] in
++    R.DApp (variable, []); R.DMatch (variable, None, [])] in
+   List.iter (fun body ->
+     assert (S.contains_function_call body);
+     assert (S.contains_function_call (R.DCtr (R.constructor_of_string "pack", [body])))) computed;
+   assert (not (S.contains_function_call variable));
+   assert (not (S.contains_function_call (R.DCtr (R.constructor_of_string "Some", [variable]))));
+   print_endline "computed-inputs:logical forms and nested constructor fields require inputs PASS"
++
++let () =
++  let module R = Quickchick_plugin.RocqRelation in
++  let module C = Quickchick_plugin.ScheduleCode in
++  let x = R.var_of_string "motive_free" and y = R.var_of_string "motive_index" in
++  let z = R.var_of_string "motive_self" in
++  let nat = R.DTyCtr (R.ty_ctr_of_string "nat", []) in
++  let predicate = R.DLambda (y, nat, R.DLambda (z, nat,
++    R.DNot (R.DApp (R.DTyVar x, [R.DTyVar y; R.DTyVar z])))) in
++  let term = R.DMatch (nat, Some predicate, []) in
++  assert (C.variables_in_hypothesis term = [x]);
++  print_endline "case-predicate:free dependencies,bound index/self PASS"
+--- a/plugin/test_prefix_search.ml
++++ b/plugin/test_prefix_search.ml
+@@ -220,8 +220,8 @@
+     | N.DTyVar name -> N.DTyVar (rename name)
+     | N.DApp (head, args) ->
+       N.DApp (rename_term head, List.map rename_term args)
+-    | N.DMatch (scrutinee, branches) ->
+-      N.DMatch (rename_term scrutinee,
++    | N.DMatch (scrutinee, motive, branches) ->
++      N.DMatch (rename_term scrutinee, Option.map rename_term motive,
+         List.map (fun (pat, body) -> rename_pat pat, rename_term body) branches)
+     | N.DNot body -> N.DNot (rename_term body)
+     | N.DHole -> N.DHole in
+--- a/plugin/test_scoring_view.ml
++++ b/plugin/test_scoring_view.ml
+@@ -33,7 +33,7 @@
+   (match V.quote_term ~global (V.scope []) sibling with
+    | Error _ -> ()
+    | Ok _ -> failwith "a binder leaked into a sibling argument");
+-  let branches = N.DMatch (variable "x", [
++  let branches = N.DMatch (variable "x", None, [
+     N.PCtr (N.constructor_of_string "Some", [N.PVar (v "y")]), variable "y";
+     N.PWild, variable "x"]) in
+   assert (fst (quoted (V.scope [x]) branches) =
+@@ -41,7 +41,7 @@
+       P.PConstructor (V.chars "Some", [P.PLocal 1]), P.TLocal 1;
+       P.PWild, P.TLocal 0]));
+   assert (V.free_vars_term branches = [x; x]);
+-  assert (V.free_vars_term (N.DMatch (variable "x", [
++  assert (V.free_vars_term (N.DMatch (variable "x", None, [
+     N.PVar (v "y"), variable "y"])) = [x]);
+   assert (fst (quoted scope N.DHole) = P.TImplicitHole);
+   let output = v "out" in
+@@ -66,3 +66,21 @@
+          | Ok _ | Error _ -> ())
+       | _ -> ()) steps) candidates;
+   assert !saw_relation
++
++let () =
++  let x = v "motive_free" and y = v "motive_index" in
++  let z = v "motive_self" and w = v "motive_renamed" in
++  let nat = relation "nat" [] in
++  let predicate = N.DLambda (y, nat, N.DLambda (z, nat,
++    N.DNot (N.DApp (N.DTyVar x, [N.DTyVar y; N.DTyVar z])))) in
++  let term = N.DMatch (nat, Some predicate, []) in
++  assert (V.free_vars_term term = [x]);
++  let renamed = U.correct_rocq_constr_with
++    (fun name -> if name = x || name = y || name = z then w else name) term in
++  assert (V.free_vars_term renamed = [w]);
++  assert (renamed = N.DMatch (nat, Some (N.DLambda (y, nat,
++    N.DLambda (z, nat, N.DNot (N.DApp (N.DTyVar w,
++      [N.DTyVar y; N.DTyVar z]))))), []));
++  assert (fst (quoted (V.scope [x]) term) <> fst
++    (quoted (V.scope [x]) (N.DMatch (nat, None, []))));
++  print_endline "case-predicate:scoped renaming,quoted motive,bound index/self PASS"
+--- a/plugin/unifyQC.ml.cppo
++++ b/plugin/unifyQC.ml.cppo
+@@ -39,6 +39,7 @@
+            | Unknown of unknown
+            | Undef of rocq_constr
+            | FixedInput
++           | TypeIndex of unknown * bool
+            | Parameter of ty_param
+            | RangeHole
+            (* | Fun of unknown * range list *)
+@@ -54,6 +55,7 @@
+   | Undef dt -> Printf.sprintf "Undef (%s)" (rocq_constr_to_string dt)
+   | FixedInput -> "FixedInput"
+   | RangeHole  -> "_"
++  | TypeIndex (v, rigid) -> Printf.sprintf "TypeIndex(%s,%b)" (var_to_string v) rigid
+   | Parameter p -> ty_param_to_string p
+ 
+ 
+@@ -89,6 +91,12 @@
+ let unk_provider = 
+   let np = mk_name_provider "unkn" in
+   { next_unknown = fun () -> Unknown.from_string (np.next_name ()) }
++
++(* Unknowns also share the map's Id domain with source fields and formals.
++   A global-only freshener cannot justify overwriting an existing entry. *)
++let rec fresh_unknown umap =
++  let v = unk_provider.next_unknown () in
++  if UM.mem v umap then fresh_unknown umap else v
+ 
+ (* Whether a name in a pattern refers to a type: an inductive, or a constant
+    whose type is a sort, such as [Event := Loc * Loc * Msg]. Value constants
+@@ -117,33 +125,71 @@
+    If any of the unknowns in rs is "FixedInput", then 
+    we need to create a fresh unknown, bind it to the other unknown and 
+    raise an equality check *)
+-let rec raiseMatch (k : umap) (c : constructor) (rs : range list) (eqs: EqSet.t) 
++let rec raiseMatch bound_types (k : umap) (c : constructor) (rs : range list) (eqs: EqSet.t) 
+         : (umap * GenericLib.pat * EqSet.t) option = 
+-  (foldM (fun (k, l, eqs) r ->
++  let ((mind, _), _) = RocqRelation.locate_constructor c in
++  let nparams = (Environ.lookup_mind mind (Global.env ())).Declarations.mind_nparams in
++  (* Query the kernel only when a rigid sort field needs refinement.
++     Ordinary value patterns also run in the kernel-free scheduling tests. *)
++  let indexed_field index =
++    let ((mind, packet), ordinal) = RocqRelation.locate_constructor c in
++    let mib = Environ.lookup_mind mind (Global.env ()) in
++    let context, conclusion = mib.Declarations.mind_packets.(packet).Declarations.mind_nf_lc.(ordinal - 1) in
++    let rec telescope fields term = match Constr.kind term with
++      | Constr.Prod (_, _, body) -> telescope (fields + 1) body
++      | Constr.LetIn (_, value, _, body) -> telescope fields (Vars.subst1 value body)
++      | _ -> fields, term in
++    let fields, conclusion = telescope 0 (Term.it_mkProd_or_LetIn conclusion context) in
++    let _, indices = Compat.decompose_app_list conclusion in
++    List.exists (fun term -> match Constr.kind term with
++      | Constr.Rel i -> i = fields - index | _ -> false)
++      (List.filteri (fun i _ -> i >= nparams) indices) in
++  (foldM (fun (k, l, eqs) (index, r) ->
++         if index < nparams then Some (k, PWild :: l, eqs) else
+          match r with 
++         | Ctr (c', _) when is_type_reference c' ->
++            CErrors.user_err (str ("QuickChick open-Type-index / UIP boundary: a concrete existential type field cannot be matched: " ^ constructor_to_string c'))
+          | Ctr (c', rs') ->
+-            raiseMatch k c' rs' eqs >>= fun (k', m, eqs') ->
++            raiseMatch bound_types k c' rs' eqs >>= fun (k', m, eqs') ->
+             Some (k', make_types_wild_in_pat m::l, eqs')
+          | Unknown u ->
+             let rec go u = 
+               lookup u k >>= fun r' ->
+               begin match r' with 
+-              | Undef _ -> (* The unknown should now be fixed *)
+-                 Some (UM.add u FixedInput k, (PVar u)::l, eqs)
++              | Undef (DTyCtr (sort, [])) when List.mem (ty_ctr_to_string sort) ["Set"; "Type"; "Prop"] ->
++                 bound_types := u :: !bound_types;
++                 Some (UM.add u (TypeIndex (u, true)) k, PVar u :: l, eqs)
++              | Undef _ -> Some (UM.add u FixedInput k, PVar u :: l, eqs)
++              | TypeIndex (v, _) ->
++                 (* A second existential binder is an independent type, even
++                    if the same constructor-local name occurs in both patterns.
++                    There is no general executable equality test on sorts. *)
++                 if List.mem v !bound_types then
++                   CErrors.user_err (str ("QuickChick open-Type-index / UIP boundary: repeated existential type field "
++                     ^ var_to_string v ^ " requires type equality evidence; this constructor-input mode is unsupported."));
++                 if not (indexed_field index) then
++                   CErrors.user_err (str ("QuickChick open-Type-index / UIP boundary: rigid existential type field "
++                     ^ var_to_string v ^ " is not determined by a constructor result index."));
++                 (* Formal indices retain their convoy names. The independent
++                    refinement validation below must still prove constraints. *)
++                 Some (k, PVar v :: l, eqs)
+               | FixedInput -> (* The unknown is already fixed, raise an eq check *)
+-                 let u' = unk_provider.next_unknown () in
+-                 Some (UM.add u' (Unknown u) k, (PVar u')::l, eq_set_add u' u eqs)
++                 let u' = fresh_unknown k in
++                 (* The matched field is a distinct rigid value. Keep it
++                    separate from u so pattern/equality resolution cannot
++                    shadow u and turn the required comparison into u = u. *)
++                 Some (UM.add u' FixedInput k, (PVar u')::l, eq_set_add u' u eqs)
+               | Ctr (c', rs') ->
+-                 raiseMatch k c' rs' eqs >>= fun (k', m, eqs') ->
++                 raiseMatch bound_types k c' rs' eqs >>= fun (k', m, eqs') ->
+                  Some (k', m :: l, eqs')
+               | Unknown u' -> go u'
+               | RangeHole -> failwith "Internal: RangeHoles should not appear past entry"
+-              | Parameter _p -> failwith "QC Internal: Does this occur (Parameter in match)?"
++              | Parameter _ -> Some (k, PWild :: l, eqs)
+               end
+             in go u
+          | Parameter _ -> Some (k, GenericLib.PParam :: l, eqs)
+          | _ -> failwith "RM: Toplevel ranges should be Unknowns or constructors"
+-        ) (Some (k, [], eqs)) rs) >>= fun (k', l, eqs') ->
++        ) (Some (k, [], eqs)) (List.mapi (fun i r -> i, r) rs)) >>= fun (k', l, eqs') ->
+   Some (k', PCtr (c, List.rev l), eqs')
+ 
+ (* Invariants: 
+@@ -153,10 +199,23 @@
+    -- Constructor bindings in umaps are also toplevel. 
+    -- Only unknowns can be bound to Undef/FixedInput
+ *)
+-let rec unify (k : umap) (r1 : range) (r2 : range) (eqs : EqSet.t)
++let rec unify refinements bound_types (k : umap) (r1 : range) (r2 : range) (eqs : EqSet.t)
+         : (umap * range * EqSet.t * (unknown * GenericLib.pat) list) option =
+   msg_debug (str (Printf.sprintf "Calling unify with %s %s" (range_to_string r1) (range_to_string r2)) ++ fnl ());
+   match r1, r2 with
++  | TypeIndex (v, rigid), Unknown u | Unknown u, TypeIndex (v, rigid) ->
++      if v = u then Some (k, TypeIndex (v, rigid), eqs, []) else
++      lookup u k >>= (function
++      | Undef (DTyCtr (sort, [])) when List.mem (ty_ctr_to_string sort) ["Set"; "Type"; "Prop"] ->
++          Some (UM.add u (Unknown v) k, TypeIndex (v, rigid), eqs, [])
++      | Unknown u' -> unify refinements bound_types k (TypeIndex (v, rigid)) (Unknown u') eqs
++      | r -> unify refinements bound_types k (TypeIndex (v, rigid)) r eqs)
++  | TypeIndex (v, _), TypeIndex (u, _) ->
++      if v <> u then refinements := (v, Unknown u) :: !refinements;
++      Some (k, TypeIndex (v, true), eqs, [])
++  | TypeIndex (v, _), (Ctr _ as concrete) | (Ctr _ as concrete), TypeIndex (v, _) ->
++      refinements := (v, concrete) :: !refinements;
++      Some (k, TypeIndex (v, true), eqs, [])
+   | Unknown u1, Unknown u2 -> 
+      if u1 = u2 then Some (k, Unknown u1, eqs, []) else
+      lookup u1 k >>= fun r1 -> 
+@@ -165,19 +224,20 @@
+      begin match r1, r2 with 
+      (* "Delay" cases - unknowns call unify again *)
+      | Unknown u1', _ -> 
+-        unify k (Unknown u1') (Unknown u2) eqs >>= fun (k', _r', eqs', ms') ->
++        unify refinements bound_types k (Unknown u1') (Unknown u2) eqs >>= fun (k', _r', eqs', ms') ->
+         Some (k', Unknown u1, eqs', ms')
+      | _, Unknown u2' ->
+-        unify k (Unknown u1) (Unknown u2') eqs >>= fun (k', _r', eqs', ms') ->
++        unify refinements bound_types k (Unknown u1) (Unknown u2') eqs >>= fun (k', _r', eqs', ms') ->
+         Some (k', Unknown u2, eqs', ms')
+ 
++     | TypeIndex _, TypeIndex _ | TypeIndex _, Ctr _ | Ctr _, TypeIndex _ ->
++        unify refinements bound_types k r1 r2 eqs
++
+      (* "Hard" case: both are fixed. Need to raise an equality check on the inputs *)
+-     | FixedInput, FixedInput -> 
+-        let (u1', u2') = if u1 < u2 then (u1, u2) else (u2, u1) in
+-        (* Need to insert an equality between u1 and u2 *)
+-        let eqs' = EqSet.add (u1, u2) eqs in 
+-        (* Unify them in k *)
+-        Some (UM.add u1' (Unknown u2') k, Unknown u1', eqs', [])
++     | FixedInput, FixedInput ->
++        (* Both inputs remain rigid. Aliasing them here would make later
++           resolution turn the required equality check into x = x. *)
++        Some (k, Unknown u1, eq_set_add u1 u2 eqs, [])
+ 
+      (* Easy cases: When at least one is undefined, it binds to the other *)
+      (* Can probably replace fixed input with _ *)
+@@ -197,7 +257,7 @@
+                          ++ fnl ());
+         if c1 = c2 then 
+           foldM (fun (k, l, eqs, ms) (r1, r2) -> 
+-                  unify k r1 r2 eqs >>= fun (k', r', eqs', ms') ->
++                  unify refinements bound_types k r1 r2 eqs >>= fun (k', r', eqs', ms') ->
+                   Some (k', r'::l, eqs', ms @ ms')
+                 ) (Some (k, [], eqs, [])) (List.combine rs1 rs2) >>= fun (k', rs', eqs', ms) ->
+           Some (k', Ctr (c1, List.rev rs'), eqs', ms)
+@@ -206,11 +266,11 @@
+      (* Last hard cases: Constructors vs fixed *) 
+      | FixedInput, Ctr (c, rs) ->
+         (* Raises a match and potential equalities *)
+-        raiseMatch k c rs eqs >>= fun (k', m, eqs') ->
++        raiseMatch bound_types k c rs eqs >>= fun (k', m, eqs') ->
+         Some (UM.add u1 (Unknown u2) k', Unknown u1, eqs', [(u1, m)])
+      | Ctr (c, rs), FixedInput ->
+         (* Raises a match and potential equalities *)
+-        raiseMatch k c rs eqs >>= fun (k', m, eqs') ->
++        raiseMatch bound_types k c rs eqs >>= fun (k', m, eqs') ->
+         Some (UM.add u2 (Unknown u1) k', Unknown u2, eqs', [(u2, m)])
+      | Parameter p, Parameter q ->
+         if p = q then Some (k, Parameter p, eqs, []) else None
+@@ -223,7 +283,7 @@
+                          ++ fnl ());
+       if c1 = c2 then 
+         foldM (fun (k, l, eqs, ms) (r1, r2) -> 
+-                unify k r1 r2 eqs >>= fun (k', r', eqs', ms') ->
++                unify refinements bound_types k r1 r2 eqs >>= fun (k', r', eqs', ms') ->
+                 Some (k', r'::l, eqs', ms @ ms')
+               ) (Some (k, [], eqs, [])) (List.combine rs1 rs2) >>= fun (k', rs', eqs', ms) ->
+         Some (k', Ctr (c1, List.rev rs'), eqs', ms)
+@@ -234,7 +294,7 @@
+       begin match r with 
+       | FixedInput -> 
+         (* Raises a match and potential equalities *)
+-        raiseMatch k c rs eqs >>= fun (k', m, eqs') ->
++        raiseMatch bound_types k c rs eqs >>= fun (k', m, eqs') ->
+         Some (UM.add u (Ctr (c,rs)) k', Unknown u, eqs', [(u, m)])
+       | Undef _ -> Some (UM.add u (Ctr (c,rs)) k, Unknown u, eqs, [])
+       | Ctr (c', rs') -> 
+@@ -244,15 +304,16 @@
+         if c = c' then 
+           foldM (fun b a -> let (r1, r2) = a in 
+                             let (k, l, eqs, ms) = b in 
+-                            unify k r1 r2 eqs >>= fun res ->
++                            unify refinements bound_types k r1 r2 eqs >>= fun res ->
+                             let (k', r', eqs', ms') = res in 
+                             Some (k', r'::l, eqs', ms @ ms')
+                 ) (Some (k, [], eqs, [])) (List.combine rs rs') >>= fun (k', _rs', eqs', ms) ->
+           Some (k', Unknown u, eqs', ms)
+         else None
+       | Unknown u' -> 
+-         unify k (Ctr (c,rs)) (Unknown u') eqs >>= fun (k', _r', eqs', m') ->
++         unify refinements bound_types k (Ctr (c,rs)) (Unknown u') eqs >>= fun (k', _r', eqs', m') ->
+          Some (k', Unknown u, eqs', m')
++      | TypeIndex _ -> unify refinements bound_types k r (Ctr (c, rs)) eqs
+       | _ -> failwith "QC Internal: Range Hole in toplevel?"
+       end
+    | Parameter p, Parameter q ->
+@@ -290,6 +351,7 @@
+     | Some x -> Some x)
+   | Undef _ -> None
+   | FixedInput -> None
++  | TypeIndex (v, _) -> Some (DTyVar v)
+   | Parameter p -> Some (DTyParam p)
+   | RangeHole -> Some DHole
+ 
+@@ -302,6 +364,7 @@
+     (match evaluate_var umap u with
+     | None -> Some (DTyVar u)
+     | Some x -> Some x)
++  | TypeIndex (v, _) -> Some (DTyVar v)
+   | Parameter p -> Some (DTyParam p)
+   | RangeHole -> Some DHole
+   | Ctr (c, args) ->
+@@ -354,13 +417,13 @@
+   | DLambda (v, ty, body) ->
+     DLambda (v, correct_rocq_constr_with cv ty,
+              correct_rocq_constr_with (fun u -> if u = v then u else cv u) body)
+-  | DMatch (scrutinee, branches) ->
++  | DMatch (scrutinee, motive, branches) ->
+     let rec bound = function
+       | PVar v -> [v]
+       | PCtr (_, ps) -> List.concat_map bound ps
+       | PParam | PWild -> [] in
+     DMatch (correct_rocq_constr_with cv scrutinee,
+-            List.map (fun (p, body) ->
++            Option.map (correct_rocq_constr_with cv) motive, List.map (fun (p, body) ->
+               let vs = bound p in
+               (p, correct_rocq_constr_with (fun u -> if List.mem u vs then u else cv u) body))
+               branches)
+@@ -385,7 +448,7 @@
+     | S_Match (u, p) -> S_Match (cv u, correct_pat_with cv p)
+     | S_UC (u, src, dst, complete) -> S_UC (cv u, correct_src_with cv src, dst, complete)
+     | S_ST (uts, src, dst) ->
+-      S_ST (List.map (fun (v,t) -> cv v, t) uts, correct_src_with cv src, dst)
++      S_ST (List.map (fun (v,t) -> cv v, correct_rocq_constr_with cv t) uts, correct_src_with cv src, dst)
+     | S_Check (src,pol) -> S_Check (correct_src_with cv src, pol)
+     | S_Let (v, c) -> S_Let (cv v, correct_rocq_constr_with cv c)) scd
+ 
+@@ -396,7 +459,7 @@
+     | Some r -> r
+     | None -> let r = correct_var umap v in Hashtbl.add resolved v r; r
+ 
+-let type_to_schedules ?(source_order=false) ?on_prepared ?select_groups ?on_prefix ?on_prefix_with_floor
++let type_to_schedules ?(source_order=false) ?on_binders ?on_prepared ?select_groups ?on_prefix ?on_prefix_with_floor
+     ?should_prune_prefix ?should_prune_prefix_with_floor
+     (typ : rocq_constr) (ind_name : ty_ctr option) (ctr_name : ty_ctr option)
+     (result_vars : (var * rocq_constr) list) (output_vars : var list)
+@@ -413,12 +476,25 @@
+                                 | DHole -> true
+                                 | _ -> false in
+ 
++  let uniform_params = match concl with
++    | DTyCtr (_, args) -> List.filter_map (function DTyParam p -> Some p | _ -> None) args
++    | _ -> [] in
++  let refinements = ref [] in
++  let bound_types = ref [] in
+   let init_umap' : umap = List.fold_left (fun umap (v, ty) ->
+-    if List.mem v output_vars then 
+-      UM.add v (Undef ty) umap 
+-    else
+-      UM.add v FixedInput umap) UM.empty result_vars in
+-  let init_umap = List.fold_left (fun umap (v, ty) -> if is_Type ty then UM.add v (Parameter v) umap else UM.add v (Undef ty) umap) init_umap' vars in
++    if is_Type ty then
++      UM.add v (if List.mem v uniform_params then Parameter v else TypeIndex (v, not (List.mem v output_vars))) umap
++    else if List.mem v output_vars then UM.add v (Undef ty) umap
++    else UM.add v FixedInput umap) UM.empty result_vars in
++  (* Only true uniform parameters intentionally share the two domains.
++     Never turn a rigid formal into a flexible constructor variable. *)
++  let init_umap = List.fold_left (fun umap (v, ty) ->
++    if UM.mem v umap then
++      if List.mem v uniform_params then umap
++      else CErrors.user_err (str ("Constructor/formal binder collision: " ^
++        var_to_string v ^ "; source and generated identifiers must be disjoint"))
++    else UM.add v (if List.mem v uniform_params then Parameter v else Undef ty) umap)
++    init_umap' vars in
+ 
+   
+   let rec unify_range_lists (dt_args : range list) (concl_args : range list)
+@@ -429,9 +505,9 @@
+     | [], [] -> Some (umap, eqs, matches)
+     | r1 :: rs, r2 :: rs' ->
+       Error.msg_debug (str ("Unifying " ^ range_to_string r1 ^ " with " ^ range_to_string r2) ++ fnl ());
+-      begin match unify umap r1 r2 eqs with
++      begin match unify refinements bound_types umap r1 r2 eqs with
+       | Some (umap', _unified_range, eqs', matcher_list) ->
+-          let matches' = matcher_list @ matches in
++          let matches' = matches @ matcher_list in
+           unify_range_lists rs rs' umap' eqs' matches'
+       | None -> failwith "Failed to unify unify_range_lists"
+       end
+@@ -440,7 +516,7 @@
+   let result_ranges = List.map (fun (v, ty) -> 
+     if is_Type ty then 
+       (Error.msg_debug (str ("Type variable: " ^ var_to_string v));
+-      Parameter v) else (Unknown v)) result_vars in
++      if List.mem v uniform_params then Parameter v else TypeIndex (v, not (List.mem v output_vars))) else (Unknown v)) result_vars in
+ 
+   Error.msg_debug (str ("Result ranges: " ^ String.concat ", " (List.map range_to_string result_ranges)) ++ fnl ());
+ 
+@@ -462,6 +538,7 @@
+       | Some r -> is_range_fixed umap r)
+     | Ctr (_, args) -> List.for_all (is_range_fixed umap) args
+     | Parameter _ -> true
++    | TypeIndex (_, rigid) -> rigid
+     | r -> failwith ("Unexpected case in is_range_fixed" ^ range_to_string r) in
+ 
+ 
+@@ -483,8 +560,125 @@
+       let rec_name = match ind_name with Some n -> n | _ -> ty_ctr_of_string "nonsense" in
+       Error.msg_debug (str ("Fixed vars: " ^ String.concat ", " (List.map var_to_string fixed_vars)) ++ fnl ());
+        let resolve = cached_correct_var umap in
++       let matches = List.map (fun (v, p) -> resolve v, correct_pat_with resolve p) matches in
++       let eq_checks = List.map (fun (v, u) -> resolve v, resolve u) eq_checks in
++       let indexed_match (v, _) = match List.assoc_opt v result_vars with
++         | Some (DTyCtr (family, args)) ->
++             (match RocqRelation.locate_ind family with
++             | Some (mind, _) -> List.length args > (Environ.lookup_mind mind (Global.env ())).Declarations.mind_nparams
++             | None -> false)
++         | _ -> false in
++       (* A dependent witness refines the types of later convoy arguments;
++          source argument position cannot put those arguments outside it. *)
++       let matches = List.filter indexed_match matches @ List.filter (fun m -> not (indexed_match m)) matches in
++       let rec term_of_pat = function
++         | PVar v -> DTyVar v | PCtr (c, ps) -> DCtr (c, List.map term_of_pat ps)
++         | PWild | PParam -> DHole in
++       let rec subst mapping = function
++         | DTyVar v as t -> (match List.assoc_opt v mapping with Some t -> t | None -> t)
++         | DTyParam v as t -> (match List.assoc_opt v mapping with Some t -> t | None -> t)
++         | DCtr (c, xs) -> DCtr (c, List.map (subst mapping) xs)
++         | DTyCtr (c, xs) -> DTyCtr (c, List.map (subst mapping) xs)
++         | DApp (h, xs) -> DApp (subst mapping h, List.map (subst mapping) xs)
++         | DNot t -> DNot (subst mapping t)
++         | DLambda (v, ty, t) -> DLambda (v, subst mapping ty, subst (List.remove_assoc v mapping) t)
++         | DProd ((v, ty), t) -> DProd ((v, subst mapping ty), subst (List.remove_assoc v mapping) t)
++         | DArrow (a, b) -> DArrow (subst mapping a, subst mapping b)
++         | DMatch (t, motive, bs) -> DMatch (subst mapping t,
++             Option.map (subst mapping) motive, List.map (fun (p, b) ->
++             p, subst (List.filter (fun (v, _) -> not (List.mem v (pat_vars p))) mapping) b) bs)
++         | DHole -> DHole in
++       (* Match binders live in distinct scopes. Give rigidly named fields fresh
++          symbolic names before interpreting constructor indices: two arbitrary
++          witnesses may both bind a field printed as A, without proving A=B.
++          Keep emission names unchanged for the convoy's dependent context. *)
++       let refinement_names = ref umap in
++       let fresh_refinement_name () =
++         let v = fresh_unknown !refinement_names in
++         refinement_names := UM.add v FixedInput !refinement_names; v in
++       let rec fresh_refinement_pat = function
++         | PVar v when List.mem_assoc v result_vars ->
++             PVar (fresh_refinement_name ())
++         | PVar v -> PVar v
++         | PCtr (c, ps) -> PCtr (c, List.map fresh_refinement_pat ps)
++         | PWild -> PWild | PParam -> PParam in
++       let refinement_matches = if !refinements = [] then [] else
++         List.map (fun (v, p) -> v, fresh_refinement_pat p) matches in
++       let refinement_map_of matches = List.concat_map (fun (v, pat) -> match List.assoc_opt v result_vars, pat with
++         | Some (DTyCtr (_, actuals)), PCtr (c, ps) ->
++             let (ind, ordinal) = RocqRelation.locate_constructor c in
++             let mib = Environ.lookup_mind (fst ind) (Global.env ()) in
++             let oib = mib.Declarations.mind_packets.(snd ind) in
++             (match oib_to_unparameterized_relation ~abstract_calls:false ind oib with
++             | Some (_, params, constructors, _) ->
++                 let _, ty = List.nth constructors (ordinal - 1) in
++                 let rec name_fields = function
++                   | DArrow (domain, body) -> DProd ((make_up_name (), domain), name_fields body)
++                   | DProd (binder, body) -> DProd (binder, name_fields body)
++                   | t -> t in
++                 let fields, _, conclusion = type_info (name_fields ty) in
++                 let names = List.map fst params @ List.map fst fields in
++                 if List.length names <> List.length ps then [] else
++                 let mapping = List.combine names (List.map term_of_pat ps) in
++                 (match conclusion with
++                 | DTyCtr (_, indices) when List.length indices = List.length actuals ->
++                     List.filter_map (fun (index, (actual, refined)) ->
++                       if index < mib.Declarations.mind_nparams then None else match actual with
++                       | DTyVar v -> Some (v, subst mapping refined) | _ -> None)
++                       (List.mapi (fun i pair -> i, pair) (List.combine actuals indices))
++                 | _ -> [])
++             | None -> [])
++         | _ -> []) matches in
++       let refinement_map = refinement_map_of refinement_matches in
++       let canonical term =
++         let rec head = function
++           | DTyCtr (c, xs) | DCtr (c, xs) ->
++               let c = try Libnames.qualid_of_path (Nametab.path_of_global (Nametab.locate c)) with Not_found -> c in
++               DTyCtr (c, List.map head xs)
++           | t -> t in head term in
++       List.iter (fun (v, expected) ->
++         let expected = match evaluate_range umap expected with Some t -> correct_rocq_constr_with resolve t | None -> DHole in
++         let v = resolve v in
++         let left = subst refinement_map (DTyVar v) in
++         let right = subst refinement_map expected in
++         if canonical left <> canonical right then
++           CErrors.user_err (str ("QuickChick open-Type-index / UIP boundary: no indexed constructor refines "
++             ^ var_to_string v ^ " to " ^ rocq_constr_to_string expected
++             ^ " (constructor indices yield " ^ rocq_constr_to_string left ^ " versus " ^ rocq_constr_to_string right ^ ")."))) !refinements;
++       (* Only after validating equality obligations, recover the actual
++          scoped names used by executable convoy branches. *)
++       let branch_refinement_map = refinement_map_of matches in
++       let branch_substitution = List.filter_map (fun (v, _) ->
++         Option.map (fun t -> resolve v, t) (List.assoc_opt (resolve v) branch_refinement_map)) !refinements in
++       (* Keep formal inputs unchanged in the family signature. Inside a
++          refining witness branch, introduce value aliases with refined types;
++          requirement elaboration can then typecheck the branch independently. *)
++       let branch_values = List.filter_map (fun (v, ty) ->
++         if List.mem v output_vars || is_Type ty || List.exists (fun (u, _) -> u = v && indexed_match (u, PWild)) matches then None
++         else let refined = subst branch_substitution ty in
++         if refined = ty then None else Some (v, (make_up_name_str "qc_refined_input", refined))) result_vars in
++       let value_substitution = List.map (fun (v, (fresh, _)) -> v, DTyVar fresh) branch_values in
++       let substitution = value_substitution @ branch_substitution in
++       let scoped_name v = match List.assoc_opt v value_substitution with Some (DTyVar fresh) -> fresh | _ -> v in
++       let sort = match sort with
++         | ProducerSchedule (c, ps, result) -> ProducerSchedule (c, ps, subst substitution result)
++         | sort -> sort in
++       let steps_refined steps = List.map (function
++         | S_ST (vs, SrcNonrec t, ps) -> S_ST (List.map (fun (v, ty) -> v, subst substitution ty) vs, SrcNonrec (subst substitution t), ps)
++         | S_Check (SrcNonrec t, pol) -> S_Check (SrcNonrec (subst substitution t), pol)
++         | S_UC (v, SrcNonrec t, ps, complete) -> S_UC (v, SrcNonrec (subst substitution t), ps, complete)
++         | S_Let (v, t) -> S_Let (v, subst substitution t)
++         | step -> step) steps in
+        let corrected steps =
+-         (correct_variables_with resolve steps, sort), matches, eq_checks in
++         let body = steps_refined (correct_variables_with resolve steps) in
++         if not source_order then (body, sort), matches, eq_checks else
++         let dependent, ordinary = List.partition indexed_match matches in
++         let match_step rename (v, pat) = S_Match (rename v, pat) in
++         let aliases = List.map (fun (v, (fresh, _)) -> S_Let (fresh, DTyVar v)) branch_values in
++         let equalities = List.map (fun (v, u) -> S_Check (SrcNonrec (DTyCtr
++           (ty_ctr_of_string "Coq.Init.Logic.eq", [DHole; DTyVar (scoped_name v); DTyVar (scoped_name u)])), true)) eq_checks in
++         (List.map (match_step (fun v -> v)) dependent @ aliases @
++           List.map (match_step scoped_name) ordinary @ equalities @ body, sort), [], [] in
+        let on_prefix = Option.map (fun observe path terminal steps ->
+          observe path terminal (corrected steps)) on_prefix in
+        let should_prune_prefix = Option.map (fun prune path steps ->
+@@ -498,16 +692,19 @@
+        let select_groups = Option.map (fun select groups ->
+          select (List.map (List.map (fun steps ->
+            correct_variables_with resolve steps, sort)) groups)) select_groups in
++       Option.iter (fun publish -> publish (List.map (fun (v, ty) ->
++         scoped_name (resolve v), subst substitution (correct_rocq_constr_with resolve ty)) vars
++         @ List.map (fun (_, (fresh, ty)) -> fresh, ty) branch_values)) on_binders;
+        let schedules = if source_order then begin
+          (* Alias identity must be settled before deciding which premise owns
+             an output; post-planning renaming can produce the same variable
+             twice. Preserve the first telescope occurrence and rename types. *)
+          let variables = List.fold_left (fun acc (v, ty) ->
+-           let v = resolve v in
++           let v = scoped_name (resolve v) in
+            if List.mem_assoc v acc then acc
+-           else acc @ [v, correct_rocq_constr_with resolve ty]) [] vars in
+-         let hypotheses = List.map (correct_rocq_constr_with resolve) hyps in
+-         let fixed = List.map resolve fixed_vars in
++           else acc @ [v, subst substitution (correct_rocq_constr_with resolve ty)]) [] vars in
++         let hypotheses = List.map (fun ty -> subst substitution (correct_rocq_constr_with resolve ty)) hyps in
++         let fixed = List.map (fun v -> scoped_name (resolve v)) fixed_vars in
+          let label = match ctr_name with
+            | Some name -> constructor_to_string name
+            | None -> "theorem" in
+--- a/plugin/unifyQC.mli.cppo
++++ b/plugin/unifyQC.mli.cppo
+@@ -20,6 +20,7 @@
+   | Unknown of unknown
+   | Undef of GenericLib.rocq_constr
+   | FixedInput
++  | TypeIndex of unknown * bool
+   | Parameter of GenericLib.ty_param
+   | RangeHole
+ val is_parameter : range -> bool
+@@ -36,6 +37,7 @@
+     It is used only when no prefix callback is supplied. *)
+ val type_to_schedules :
+             ?source_order:bool ->
++            ?on_binders:((unknown * GenericLib.rocq_constr) list -> unit) ->
+             ?on_prepared:(GenericLib.var list -> unit) ->
+             ?select_groups:(GenericLib.schedule list list -> int list list) ->
+             ?on_prefix:((int * GenericLib.var list list) list -> bool ->
+@@ -68,3 +70,6 @@
+ 
+ val match_schedule_as_pp_constr_expr : GenericLib.schedule -> (unknown * GenericLib.pat) list -> (unknown * unknown) list -> GenericLib.derive_sort -> Pp.t
+ 
++
++(* Scoped free-variable renaming, including computed Case predicates. *)
++val correct_rocq_constr_with : (GenericLib.var -> GenericLib.var) -> GenericLib.rocq_constr -> GenericLib.rocq_constr

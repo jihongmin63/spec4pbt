@@ -1,0 +1,185 @@
+--- a/plugin/rocqRelation.ml.cppo
++++ b/plugin/rocqRelation.ml.cppo
+@@ -584,6 +584,38 @@
+     ) in
+   aux env [] i ty
+ 
++(* Class lookup must not require parsing a supplied dictionary's alias body. *)
++let is_type_alias name =
++  match Nametab.locate name with
++  | Names.GlobRef.ConstRef constant -> sort_valued_alias (Global.env ()) constant
++  | _ -> false
++  | exception Not_found -> false
++
++(* Preserve named binder types for dictionary lookup. Once that lookup
++   fails, a type abbreviation can expose an ordinary inductive dependency.
++   Substitute its actual arguments while parsing the kernel lambda body;
++   no value-function unfolding or spelling-based alias rule is involved. *)
++let unfold_type_alias = function
++  | DTyCtr (name, args) ->
++      (match Nametab.locate name with
++      | Names.GlobRef.ConstRef constant when sort_valued_alias (Global.env ()) constant ->
++          let env = Global.env () in
++          let sigma, reference = Evd.fresh_global env (Evd.from_env env)
++            (Names.GlobRef.ConstRef constant) in
++          let constant, instance = Constr.destConst (EConstr.to_constr sigma reference) in
++          (match Environ.constant_opt_value_in env (constant, instance) with
++          | None -> None
++          | Some body ->
++              let rec strip n body = match Constr.kind body with
++                | Constr.Lambda (_, _, body) -> strip (n + 1) body
++                | _ -> n, body in
++              let n, body = strip 0 (normalize_binders body) in
++              if n <> List.length args then None else
++                parse_dependent_type_internal ~normalize_aliases:true
++                  (1 + n) 0 body None args)
++      | _ -> None)
++  | _ -> None
++
+ let parse_dependent_type ty =
+   with_local_names (kernel_identifiers (environment_identifiers ()) ty) (fun () ->
+ 
+--- a/plugin/genericLib.mli
++++ b/plugin/genericLib.mli
+@@ -92,6 +92,7 @@
+ val ind_reference_to_rocq_relations : Constrexpr.constr_expr -> (int * rocq_relation list) option
+ 
+ val parse_dependent_type : Constr.constr -> rocq_constr option
++val unfold_type_alias : rocq_constr -> rocq_constr option
+ 
+ type producer_sort = PS_E | PS_G
+ 
+--- a/plugin/scheduleContext.ml.cppo
++++ b/plugin/scheduleContext.ml.cppo
+@@ -155,12 +155,18 @@
+     (schedule_obligation relation outputs ds constrained)
+ 
+ let resolve_schedule_obligation env sigma goal =
+-  try Some (Typeclasses.resolve_one_typeclass env sigma goal)
+-  with Not_found ->
+-    let bounded = Compat.typeclasses_depth_bounded () in
+-    if bounded then CErrors.user_err (str
+-      "QuickChick could not resolve an instance with the current Typeclasses Depth limit. Increase or unset that limit before automatic derivation.");
+-    None
++  let tracing = Sys.getenv_opt "QC_INSTANCE_TRACE" = Some "1" in
++  if tracing then Feedback.msg_notice
++    (str "[qc-instance-begin] " ++ Printer.pr_econstr_env env sigma goal);
++  let result = try Some (Typeclasses.resolve_one_typeclass env sigma goal)
++    with Not_found ->
++      let bounded = Compat.typeclasses_depth_bounded () in
++      if bounded then CErrors.user_err (str
++        "QuickChick could not resolve an instance with the current Typeclasses Depth limit. Increase or unset that limit before automatic derivation.");
++      None in
++  if tracing then Feedback.msg_notice
++    (str ("[qc-instance-end] supplied=" ^ string_of_bool (result <> None)));
++  result
+ 
+ (* Find premises of applicable registered instances, preserving complete class
+    applications. This is requirement discovery, not a replacement resolver:
+@@ -583,11 +589,19 @@
+     end in
+   let env = Global.env () in
+   let sigma = Evd.from_env env in
+-  let ty = Reductionops.whd_all env sigma ty in
+-  let head, _ = Compat.edecompose_app sigma ty in
+-  (match EConstr.kind sigma head with
+-  | Constr.Ind ((mind, _), _) -> visit_mind mind
+-  | _ -> raise Native_equality_unavailable)
++  (* A closed application also needs dictionaries for its actual type
++     arguments. Preparing only the generic head leaves [Bag (Entry K V)]
++     without the Entry/K/V dictionaries, even when all are algebraic. *)
++  let rec visit_type ty =
++    let ty = Reductionops.whd_all env sigma ty in
++    let head, args = Compat.edecompose_app sigma ty in
++    Array.iter (fun arg ->
++      if EConstr.isSort sigma (Reductionops.whd_all env sigma
++          (Retyping.get_type_of env sigma arg)) then visit_type arg) args;
++    match EConstr.kind sigma head with
++    | Constr.Ind ((mind, _), _) -> visit_mind mind
++    | _ -> raise Native_equality_unavailable in
++  visit_type ty
+ 
+ let native_eq_derivable sigma ty =
+   try Vernacstate.System.protect (fun () ->
+@@ -603,7 +617,10 @@
+     | Some (sigma, proof) -> not (Evarutil.has_undefined_evars sigma proof)
+     | None -> false) ()
+   with Native_equality_unavailable -> false
+-     | e when CErrors.noncritical e -> false
++     | e when CErrors.noncritical e ->
++         if Sys.getenv_opt "QC_NATIVE_EQ_TRACE" = Some "1" then
++           Feedback.msg_notice Pp.(str "[qc-native-equality] " ++ CErrors.print e);
++         false
+ 
+ (* Whether [dec_eq] proves Dec_Eq [ty] in [env], where [env] may assume
+    instances for other types as hypotheses. *)
+@@ -660,6 +677,8 @@
+     | Some plan -> plan
+     | None ->
+         let started = Sys.time () in
++        if Sys.getenv_opt "QC_SCHEDULE_PROFILE" = Some "1" then
++          Feedback.msg_notice (str ("[qc-equality-begin] type=" ^ key));
+         let plan = dec_eq_plan env sigma [] ty in
+         Hashtbl.replace dec_eq_plans key plan;
+         (if Sys.getenv_opt "QC_SCHEDULE_PROFILE" = Some "1" then
+--- a/plugin/scheduleSelection.ml.cppo
++++ b/plugin/scheduleSelection.ml.cppo
+@@ -272,6 +272,26 @@
+       raise (Unavailable_mode ("equality on " ^ key ^ "; premise: " ^ rocq_constr_to_string ty))
+     | None -> raise (Unavailable_mode ("equality " ^ rocq_constr_to_string ty))
+   end
++
++(* Keep supplied alias dictionaries exactly as requested. Only missing
++   unconstrained dependencies are normalized, including abbreviations under
++   containers; later SCC collection sees the same canonical source type. *)
++let rec normalize_missing_source_type ds ty =
++  match ty with
++  | DTyCtr (name, args) ->
++      if not (is_inductive' name || RocqRelation.is_type_alias name) then ty
++      else if has_schedule_instance ty [] ds false then ty
++      else (match unfold_type_alias ty with
++        | Some expanded when expanded <> ty -> normalize_missing_source_type ds expanded
++        | _ -> DTyCtr (name, List.map (normalize_missing_source_type ds) args))
++  | _ -> ty
++
++let normalize_missing_sources (steps, sort) =
++  List.map (function
++    | S_UC (v, SrcNonrec ty, ps, constrained) ->
++        S_UC (v, SrcNonrec (normalize_missing_source_type
++          (producer_sort_to_derive_sort ps) ty), ps, constrained)
++    | step -> step) steps, sort
+ 
+ let rec grade_schedule neutral_prelude_steps schedule : schedule_with_density =
+   let fixed step ds = match fixed_step_density ds step with
+@@ -754,7 +774,7 @@
+            separate from the original constructor premises. *)
+         let prelude = List.map (fun (v, p) -> S_Match (v, p)) matches
+           @ List.map check_eq eqs in
+-        let schedule = prelude @ steps, sort in
++        let schedule = normalize_missing_sources (prelude @ steps, sort) in
+         ensure_source_order_dependencies ds schedule;
+         (* This conservative legacy annotation keeps downstream metadata
+            compatible. It is never used to select or reorder a plan. *)
+@@ -769,6 +789,12 @@
+   match InductiveScheduleKeyMap.find_opt memo_key !mode_memo with
+   | Some entry -> record_mode_read memo_key (Some entry); read_mode_entry memo_key entry
+   | None ->
++  if Sys.getenv_opt "QC_SCHEDULE_MODE_TRACE" = Some "1" then
++    Feedback.msg_notice (str (Printf.sprintf
++      "[qc-mode-begin] relation=%s outputs=%s kind=%s constrained=%b cpu_seconds=%.6f"
++      (ty_ctr_to_string ind_name) (String.concat "," (List.map string_of_int output_idxs))
++      (match ds with D_Gen -> "Generator" | D_Check -> "Checker" | D_Enum -> "Enumerator" | D_Thm -> "Theorem")
++      opt (Sys.time ())));
+   record_mode_read memo_key None;
+   let reusable = if Sys.getenv_opt "QC_SCHEDULE_CONTEXT_REUSE" = Some "0" then None
+     else List.find_opt context_holds
+--- a/plugin/scheduleDerivation.ml.cppo
++++ b/plugin/scheduleDerivation.ml.cppo
+@@ -719,6 +719,7 @@
+       let env = Global.env () in
+       define ~implicit_binders:true body instance_name env (Evd.from_env env);
+       let reference = Nametab.locate (Libnames.qualid_of_ident instance_name) in
++      if ds = D_Gen && not constrained then DerivedCompleteness.data_instance reference;
+       (match !public_instances with
+       | None -> ()
+       | Some instances -> instances := (name, reference) :: !instances);

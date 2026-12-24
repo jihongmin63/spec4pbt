@@ -1,0 +1,63 @@
+--- a/plugin/scheduleDerivation.ml.cppo
++++ b/plugin/scheduleDerivation.ml.cppo
+@@ -642,6 +642,10 @@
+ (* During tactic preparation, collect declarations to move into the proof's
+    local context. Explicit derivations leave this unset and remain global. *)
+ let proof_definitions = ref None
++(* Only tactic preparation moves the collected universe context into a proof.
++   Public commands discard it, and each definition's elaboration context holds
++   every fresh level before minimization, so do not retain it there. *)
++let collect_definition_universes = ref true
+ let public_declaration_names = ref None
+ let public_instances = ref None
+ 
+@@ -677,7 +681,8 @@
+     | None -> ()
+     | Some (definitions, universes) ->
+         definitions := (name, reference) :: !definitions;
+-        universes := Univ.ContextSet.union !universes (Evd.universe_context_set evd)
++        if !collect_definition_universes then
++          universes := Univ.ContextSet.union !universes (Evd.universe_context_set evd)
+   in
+   if name = var_of_string "theorem" then
+     declare (Namegen.next_ident_away_from (Names.Id.of_string "theorem")
+@@ -1328,6 +1333,8 @@
+       (Vernacexpr.CFixRecOrder orders, declarations) in
+     (match obligations, proof with None, None -> () | _ -> CErrors.user_err (str "Unresolved SCC obligations"));
+     List.iter (fun (name,_,_,_) -> remember (raw (var_to_string name))) arms in
++  let profile_memory = Sys.getenv_opt "QC_SCHEDULE_PROFILE" = Some "1" in
++  let declared_components = ref 0 in
+   List.iter2 (fun component definitions ->
+     let started = Sys.time () in
+     let arms = match definitions with
+@@ -1380,7 +1387,14 @@
+     (* Build the computational class value, but do not register helper hints. *)
+     register_schedule_instances ~local:true [List.filter (fun ((name,_,_,_,_),ds,constrained) ->
+       name = root || (not constrained && (ds = D_Gen || ds = D_Enum))) component];
+-    Feedback.msg_notice (str (Printf.sprintf "[qc-scc] members=%d cpu_seconds=%.6f" (List.length arms) (Sys.time () -. started)))) components pieces
++    Feedback.msg_notice (str (Printf.sprintf "[qc-scc] members=%d cpu_seconds=%.6f" (List.length arms) (Sys.time () -. started)));
++    incr declared_components;
++    if profile_memory && !declared_components mod 250 = 0 then begin
++      let stats = Gc.quick_stat () in
++      let mib words = words * (Sys.word_size / 8) / (1024 * 1024) in
++      Feedback.msg_notice (str (Printf.sprintf "[qc-memory] components=%d heap_mib=%d top_heap_mib=%d"
++        !declared_components (mib stats.Gc.heap_words) (mib stats.Gc.top_heap_words)))
++    end) components pieces
+ 
+ let derive_schedule ?(schedule_only=false) ind ois ds opt =
+   RocqRelation.with_local_names (RocqRelation.environment_identifiers ()) (fun () ->
+@@ -1487,11 +1501,13 @@
+     let definitions = ref [] and universes = ref Univ.ContextSet.empty in
+     let instances = ref [] and names = ref Names.Id.Map.empty in
+     let old_definitions = !proof_definitions in
++    let old_collect = !collect_definition_universes in
+     let old_names = !public_declaration_names and old_instances = !public_instances in
+     Fun.protect ~finally:(fun () ->
+-      proof_definitions := old_definitions;
++      proof_definitions := old_definitions; collect_definition_universes := old_collect;
+       public_declaration_names := old_names; public_instances := old_instances) (fun () ->
+       proof_definitions := Some (definitions, universes);
++      collect_definition_universes := false;
+       public_declaration_names := Some names; public_instances := Some instances;
+       let for_root root (name, _) =
+         let ind, ois, mode, is_constrained = parse_ind_schd_name name in

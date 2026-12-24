@@ -1,0 +1,152 @@
+--- a/plugin/scheduleDerivation.ml.cppo
++++ b/plugin/scheduleDerivation.ml.cppo
+@@ -1030,6 +1030,122 @@
+       match Nametab.locate ind with
+       | Names.GlobRef.IndRef source -> Some (source,name,ind,ds,inputs = [] && deps = [])
+       | _ -> None) component in
++    let recursive_requirement env sigma goal sort =
++      if Sys.getenv_opt "QC_NATIVE_PROVIDER_TRACE" = Some "1" then
++        Feedback.msg_notice (str ("[qc-recursive-provider] members=" ^ String.concat ","
++          (List.map (fun (_,n,_,_,supported) -> n ^ ":" ^ string_of_bool supported) data_members)) ++
++          str " goal=" ++ Printer.pr_econstr_env env sigma goal);
++      (* Reuse the actual provider composition under explicit recursive
++         dictionaries; leave existing complete caller dictionaries alone. *)
++      match resolve_schedule_obligation env sigma goal with
++      | Some _ -> None
++      | None ->
++        let dictionary (_,member,typ,sort,_) =
++          let size = make_up_name_str "qc_recursive_size" in
++          let method_ = DLambda (size,DTyCtr (ty_ctr_of_string "Coq.Init.Datatypes.nat",[]),
++            DApp (DTyVar (raw member),[DTyVar ScheduleCode.fuel_prime_var;
++              DTyVar (var_of_string "init_size");DTyVar size])) in
++          DCtr (constructor_of_string ("QuickChick.Classes.Build_" ^
++            (if sort = D_Gen then "GenSized" else "EnumSized")),[DTyCtr (typ,[]);method_]) in
++        let members = List.filter (fun (_,_,_,ds,supported) -> ds = sort && supported) data_members in
++        let sigma,env,bindings = List.fold_left (fun (sigma,env,bindings) ((source,_,_,ds,_) as member) ->
++          let sigma,ty = Evd.fresh_global env sigma (Names.GlobRef.IndRef source) in
++          let sigma,cls = Evd.fresh_global env sigma (Nametab.locate
++            (Libnames.qualid_of_string ("QuickChick.Classes." ^
++              (if ds = D_Gen then "GenSized" else "EnumSized")))) in
++          let id = make_up_name_str "qc_recursive_dictionary" in
++          let declaration = Context.Named.Declaration.LocalAssum
++            (Context.make_annot id Sorts.Relevant,
++             EConstr.to_constr sigma (EConstr.mkApp (cls,[|ty|]))) in
++          sigma,Compat.push_named declaration env,(id,dictionary member)::bindings)
++          (sigma,env,[]) members in
++        let recursive_ids = List.map fst bindings in
++        let sigma,env,bindings,resolved =
++          match resolve_schedule_obligation env sigma goal with
++          | Some proof -> sigma,env,bindings,Some proof
++          | None ->
++            (* Raw native providers precede this SCC, but publication of their
++               class instances is deferred. Add local, quantified capabilities
++               for their actual sized methods, with checked replacement terms.
++               These hypotheses and proofs never enter the global instance DB. *)
++            let sigma,env,bindings = StringMap.fold (fun name
++              ((_,inputs,deps,_,_),ds,constrained) (sigma,env,bindings) ->
++              if constrained || ds <> sort || List.exists (fun ((n,_,_,_,_),_,_) -> n = name) component
++              then sigma,env,bindings else
++              let ind,_,_,_ = parse_ind_schd_name name in
++              let dictionary_inputs = List.concat_map snd deps |> List.map (fun typ ->
++                make_up_name_str "qc_provider_requirement",typ) in
++              let result_type = MTyCtr (ind,List.map (fun (v,_) -> MId v) inputs) in
++              let typed_parameters = List.map (fun (v,_) -> v) inputs @
++                List.map (fun (v,_) -> v) dictionary_inputs in
++              let signature_parameters = List.map (fun (v,t) -> v,t) inputs @ dictionary_inputs in
++              let signature = MProd (signature_parameters,MTyCtr (ty_ctr_of_string
++                ("QuickChick.Classes." ^ (if ds = D_Gen then "GenSized" else "EnumSized")),[result_type])) in
++              let sigma,typ = Constrintern.interp_type_evars env sigma (mexp_to_constr_expr signature ds) in
++              let signature = match parse_dependent_type (EConstr.to_constr sigma typ) with
++                | Some expression -> expression
++                | None -> CErrors.user_err (str "QuickChick cannot reify a native provider signature.") in
++              let rec telescope parameters = function
++                | DProd ((id,domain),body) -> telescope (parameters @ [id,domain]) body
++                | DTyCtr (_, [result_type]) -> parameters,result_type
++                | _ -> CErrors.user_err (str "QuickChick native provider signature has no sized class result.") in
++              let parameters,result_type = telescope [] signature in
++              if List.length parameters <> List.length typed_parameters then
++                CErrors.user_err (str "QuickChick native provider signature arity mismatch.");
++              let size = make_up_name_str "qc_provider_size" in
++              let method_ = DLambda (size,DTyCtr (ty_ctr_of_string "Coq.Init.Datatypes.nat",[]),
++                DApp (DTyVar (sized name),DTyVar size :: List.map (fun (v,_) -> DTyVar v) parameters)) in
++              let record = DCtr (constructor_of_string ("QuickChick.Classes.Build_" ^
++                (if ds = D_Gen then "GenSized" else "EnumSized")),[result_type;method_]) in
++              let expression = List.fold_right (fun (id,domain) body -> DLambda (id,domain,body)) parameters record in
++              let id = make_up_name_str "qc_provider_dictionary" in
++              let declaration = Context.Named.Declaration.LocalAssum
++                (Context.make_annot id Sorts.Relevant,EConstr.to_constr sigma typ) in
++              sigma,Compat.push_named declaration env,(id,expression)::bindings)
++              schedules (sigma,env,bindings) in
++            sigma,env,bindings,resolve_schedule_obligation env sigma goal in
++        if Sys.getenv_opt "QC_NATIVE_PROVIDER_TRACE" = Some "1" then
++          Feedback.msg_notice (str (Printf.sprintf "[qc-provider-composition] recursive=%d capabilities=%d resolved=%b"
++            (List.length recursive_ids) (List.length bindings) (resolved <> None)));
++        match resolved with
++        | None -> None
++        | Some (sigma,proof) when Evarutil.has_undefined_evars sigma proof -> None
++        | Some (sigma,proof) ->
++          let proof = EConstr.to_constr sigma proof in
++          let variables term =
++            let used = ref Names.Id.Set.empty in
++            let rec visit term =
++              (match Constr.kind term with
++              | Constr.Var id -> used := Names.Id.Set.add id !used
++              | _ -> ()); Constr.iter visit term in
++            visit term; !used in
++          let needed = ref (variables proof) in
++          let used = List.filter (fun declaration ->
++            let id = Context.Named.Declaration.get_id declaration in
++            if Names.Id.Set.mem id !needed then begin
++              needed := Names.Id.Set.union !needed
++                (variables (Context.Named.Declaration.get_type declaration));
++              (match declaration with
++              | Context.Named.Declaration.LocalDef (_,value,_) ->
++                  needed := Names.Id.Set.union !needed (variables value)
++              | _ -> ()); true
++            end else false) (Environ.named_context env) in
++          if not (List.exists (fun id -> Names.Id.Set.mem id !needed) recursive_ids) then None else begin
++            DerivedCompleteness.recursive_provider_boundary ();
++            let closed = List.fold_left (fun body declaration ->
++              Term.mkNamedLambda_or_LetIn declaration body) proof used in
++            let expression = match parse_dependent_type closed with
++              | Some expression -> expression
++              | None -> CErrors.user_err (str "QuickChick cannot reify a recursive provider dictionary composition.") in
++            let arguments = List.rev used |> List.filter_map (function
++              | Context.Named.Declaration.LocalDef _ -> None
++              | Context.Named.Declaration.LocalAssum (name,_) ->
++                let id = name.Context.binder_name in
++                Some (match List.assoc_opt id bindings with
++                  | Some expression -> expression
++                  | None -> DTyVar id)) in
++            Some (DApp (expression,arguments))
++          end in
+     let rewrite_source = function
+       | SrcDef (callee,args) as original ->
+         (match Names.Id.Map.find_opt callee sized_modes with
+@@ -1058,22 +1174,11 @@
+               let sort = if is_class "QuickChick.Classes.GenSized" then Some D_Gen
+                 else if is_class "QuickChick.Classes.EnumSized" then Some D_Enum else None in
+               let ty = EConstr.of_constr ty in
+-              let target = Reductionops.whd_all env sigma ty in
+-              (match sort,EConstr.kind sigma target with
+-              | Some sort,Constr.Ind (ind,_) when closed_type sigma ty ->
+-                (match List.find_opt (fun (source,_,_,ds,_) -> ds = sort && Names.Ind.CanOrd.equal source ind) data_members with
++                (match sort with
++              | Some sort when closed_type sigma ty ->
++                (match recursive_requirement env sigma goal sort with
+                 | None -> argument
+-                | Some (_,member,typ,_,supported) ->
+-                  if not supported then CErrors.user_err (str
+-                    "QuickChick recursive-provider compiler boundary: the recursive data family has abstract inputs or dictionary parameters.");
+-                  DerivedCompleteness.recursive_provider_boundary ();
+-                  recursive := true;
+-                  let size = make_up_name_str "qc_recursive_size" in
+-                  let method_ = DLambda (size,DTyCtr (ty_ctr_of_string "Coq.Init.Datatypes.nat",[]),
+-                    DApp (DTyVar (raw member),[DTyVar ScheduleCode.fuel_prime_var;
+-                      DTyVar (var_of_string "init_size");DTyVar size])) in
+-                  DCtr (constructor_of_string ("QuickChick.Classes.Build_" ^
+-                    (if sort = D_Gen then "GenSized" else "EnumSized")),[DTyCtr (typ,[]);method_]))
++                | Some dictionary -> recursive := true; dictionary)
+               | _ -> argument)
+             | _ -> argument) class_args requirements in
+           if !recursive then SrcMutrec (raw name,input_args @ class_args) else original)

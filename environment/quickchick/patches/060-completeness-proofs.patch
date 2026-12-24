@@ -1,0 +1,95 @@
+--- a/plugin/driver.mlg
++++ b/plugin/driver.mlg
+@@ -55,8 +55,9 @@
+       failwith ( "Not a valid class name. Expected one of : " ^ (String.concat " , " (List.map fst class_assoc_opts)))
+   in
+ 
++  let correctness = ss = ["Generator"; "Correctness"] in
+   let soundness = ss = ["Generator"; "Soundness"] in
+-  let ss = if soundness then ["Generator"] else ss in
++  let ss = if soundness || correctness then ["Generator"] else ss in
+   let class_names =
+     match ss with
+     | s::ss -> List.fold_left (fun der s ->
+@@ -67,11 +68,13 @@
+     | _ -> qcfail "At least one class name expected" in
+ 
+   match class_names with
+-  | Simple classes -> List.iter (function
++  | Simple classes ->
++    if correctness then CErrors.user_err (Pp.str "QuickChick Correctness requires a predicate request (fun output => Relation inputs output)");
++    List.iter (function
+       | `Gen -> PublicDerive.derive_simple ~enumerator:false ind
+       | `Enum -> PublicDerive.derive_simple ~enumerator:true ind
+       | `Simpl cn -> SimplDriver.derive cn ind) classes
+-  | Dependent mode -> PublicDerive.derive_dependent ~proof_level:(if soundness then `Soundness else `None) ~mode ind
++  | Dependent mode -> PublicDerive.derive_dependent ~proof_level:(if correctness then `Correctness else if soundness then `Soundness else `None) ~mode ind
+ 
+ (* Explain: derive as usual, and print the schedules the derivation selected. *)
+ let explain_dispatch cn ind =
+--- a/plugin/publicDerive.ml.cppo
++++ b/plugin/publicDerive.ml.cppo
+@@ -61,7 +61,8 @@
+     let instance_name = GenericLib.fresh_name (prefix ^ Names.Id.to_string root) in
+     let reference = declare instance_name body in
+     (* QuickChick 2.x's priority: user instances keep precedence. *)
+-    DerivedSoundness.public reference;
++    DerivedCompleteness.soundness_phase (fun () -> DerivedSoundness.public reference);
++    DerivedCompleteness.public reference;
+     Compat.existing_instance Hints.SuperGlobal reference
+       (Some { Typeclasses.hint_priority = Some 42; hint_pattern = None });
+     if not constrained then begin
+@@ -294,7 +295,8 @@
+   let cinfo = Declare.CInfo.make ~name ~typ:None () in
+   let info = Declare.Info.make ~poly:(Compat.current_poly ()) () in
+   let reference = Declare.declare_definition ~info ~cinfo ~opaque:false ~body sigma in
+-  DerivedSoundness.public reference;
++  DerivedCompleteness.soundness_phase (fun () -> DerivedSoundness.public reference);
++    DerivedCompleteness.public reference;
+   Compat.existing_instance Hints.SuperGlobal reference
+     (Some { Typeclasses.hint_priority = Some 42; hint_pattern = None })
+ 
+@@ -325,4 +327,6 @@
+   publication_boundary (fun () -> derive_simple_inner ~enumerator ind)
+ 
+ let derive_dependent ?(proof_level=`None) ~mode expression =
+-  publication_boundary (fun () -> DerivedSoundness.with_level (proof_level = `Soundness) (fun () -> derive_dependent_inner ~mode expression))
++  publication_boundary (fun () ->
++    DerivedCompleteness.with_level (proof_level = `Correctness) (fun () ->
++    DerivedSoundness.with_level (proof_level <> `None) (fun () -> derive_dependent_inner ~mode expression)))
+--- a/plugin/scheduleDerivation.ml.cppo
++++ b/plugin/scheduleDerivation.ml.cppo
+@@ -923,6 +923,12 @@
+ (* The public compiler declares one raw group and one sized wrapper per SCC.
+    Cross-component calls use the wrappers, never raw three-argument families. *)
+ let compile_declared_components components root =
++  DerivedCompleteness.validate_schedules (List.concat_map (fun component ->
++    List.map (fun ((name,_,_,base,recursive),sort,constrained) ->
++      let rules = List.map (fun ((steps,_),_,_,weight,constructor) ->
++        weight = WNum 0,constructor,List.filter_map (function
++          | S_Check (source,false) -> Some (schedule_step_to_string (S_Check (source,false))) | _ -> None) steps,List.map schedule_step_to_string steps) (base @ recursive) in
++      name,sort,constrained,List.length base,List.length recursive,rules) component) components);
+   let result_types = schedule_result_types components in
+   let declared_result_types = schedule_result_types ~link_predicate:true components in
+   let all_names = List.concat_map (List.map (fun ((name,_,_,_,_),_,_) -> name)) components in
+@@ -997,7 +1003,7 @@
+           List.map (fun (v,t) -> PVar v, Some t) args,
+         MApp (MId (raw n), [fuel_max; fuel_size; fuel_size] @ List.map (fun (v,_) -> MId v) args)) in
+       define (render ds body) (sized n) (Global.env ()) (Evd.from_env (Global.env ()))) arms;
+-    DerivedSoundness.component (List.map (fun (name, _, _, ds) ->
++    let proof_entries = List.map (fun (name, _, _, ds) ->
+       let n = var_to_string name in
+       let constrained = List.exists (fun ((member,_,_,_,_),_,c) -> member = n && c) component in
+       let ((_,_,_,base,recursive),_,_) = List.find (fun ((member,_,_,_,_),_,_) -> member = n) component in
+@@ -1010,7 +1016,10 @@
+             | S_Check (SrcMutrec _,_) -> true | _ -> false) steps) base in
+         base,recursive @ moved in
+       let constructors = List.map (fun (_,_,_,_,constructor) -> constructor) in
+-      raw n, sized n, ds, constrained, constructors base, constructors recursive) arms);
++      raw n, sized n, ds, constrained, constructors base, constructors recursive) arms in
++    DerivedCompleteness.validate_component proof_entries;
++    DerivedCompleteness.soundness_phase (fun () -> DerivedSoundness.component proof_entries);
++    DerivedCompleteness.component proof_entries;
+     (* Build the computational class value, but do not register helper hints. *)
+     register_schedule_instances ~local:true [List.filter (fun ((name,_,_,_,_),ds,constrained) ->
+       name = root || (not constrained && (ds = D_Gen || ds = D_Enum))) component];

@@ -1,0 +1,89 @@
+--- a/plugin/driver.mlg
++++ b/plugin/driver.mlg
+@@ -55,6 +55,8 @@
+       failwith ( "Not a valid class name. Expected one of : " ^ (String.concat " , " (List.map fst class_assoc_opts)))
+   in
+ 
++  let soundness = ss = ["Generator"; "Soundness"] in
++  let ss = if soundness then ["Generator"] else ss in
+   let class_names =
+     match ss with
+     | s::ss -> List.fold_left (fun der s ->
+@@ -69,7 +71,7 @@
+       | `Gen -> PublicDerive.derive_simple ~enumerator:false ind
+       | `Enum -> PublicDerive.derive_simple ~enumerator:true ind
+       | `Simpl cn -> SimplDriver.derive cn ind) classes
+-  | Dependent mode -> PublicDerive.derive_dependent ~mode ind
++  | Dependent mode -> PublicDerive.derive_dependent ~proof_level:(if soundness then `Soundness else `None) ~mode ind
+ 
+ (* Explain: derive as usual, and print the schedules the derivation selected. *)
+ let explain_dispatch cn ind =
+--- a/plugin/publicDerive.ml.cppo
++++ b/plugin/publicDerive.ml.cppo
+@@ -61,6 +61,7 @@
+     let instance_name = GenericLib.fresh_name (prefix ^ Names.Id.to_string root) in
+     let reference = declare instance_name body in
+     (* QuickChick 2.x's priority: user instances keep precedence. *)
++    DerivedSoundness.public reference;
+     Compat.existing_instance Hints.SuperGlobal reference
+       (Some { Typeclasses.hint_priority = Some 42; hint_pattern = None });
+     if not constrained then begin
+@@ -293,6 +294,7 @@
+   let cinfo = Declare.CInfo.make ~name ~typ:None () in
+   let info = Declare.Info.make ~poly:(Compat.current_poly ()) () in
+   let reference = Declare.declare_definition ~info ~cinfo ~opaque:false ~body sigma in
++  DerivedSoundness.public reference;
+   Compat.existing_instance Hints.SuperGlobal reference
+     (Some { Typeclasses.hint_priority = Some 42; hint_pattern = None })
+ 
+@@ -322,5 +324,5 @@
+ let derive_simple ~enumerator ind =
+   publication_boundary (fun () -> derive_simple_inner ~enumerator ind)
+ 
+-let derive_dependent ~mode expression =
+-  publication_boundary (fun () -> derive_dependent_inner ~mode expression)
++let derive_dependent ?(proof_level=`None) ~mode expression =
++  publication_boundary (fun () -> DerivedSoundness.with_level (proof_level = `Soundness) (fun () -> derive_dependent_inner ~mode expression))
+--- a/plugin/scheduleDerivation.ml.cppo
++++ b/plugin/scheduleDerivation.ml.cppo
+@@ -896,7 +896,7 @@
+           let value_type = if constrained then MTyCtr (ty_ctr_of_string "Coq.Init.Datatypes.option", [value_type]) else value_type in
+           MApp (MConst (if ds = D_Gen then "QuickChick.Generators.G" else "QuickChick.Enumerators.E"), [value_type])
+       | D_Thm -> assert false in
+-    let result = if link_predicate && constrained && (ds = D_Gen || ds = D_Enum) then begin
++    let result = if link_predicate && constrained && (ds = D_Gen || ds = D_Enum || ds = D_Check) then begin
+       let output_type = make_up_name_str "qc_output_type" in
+       let output_vars = List.map (fun _ -> make_up_name_str "qc_output") output_indices in
+       let ins = ref inputs and outs = ref output_vars in
+@@ -914,8 +914,9 @@
+       let predicate = MFun ([PVar payload, Some (MId output_type)],
+         MApp (MFun ([pattern, None], MTyCtr (ind, arguments)), [MId payload])) in
+       MLet (output_type, value_type, MLet (make_up_name_str "qc_result_predicate", predicate,
++        (if ds = D_Check then result else
+         MApp (MConst (if ds = D_Gen then "QuickChick.Generators.G" else "QuickChick.Enumerators.E"),
+-          [MTyCtr (ty_ctr_of_string "Coq.Init.Datatypes.option", [MId output_type])])))
++          [MTyCtr (ty_ctr_of_string "Coq.Init.Datatypes.option", [MId output_type])]))))
+     end else result in
+     Some (name, result))) components
+ 
+@@ -996,6 +997,20 @@
+           List.map (fun (v,t) -> PVar v, Some t) args,
+         MApp (MId (raw n), [fuel_max; fuel_size; fuel_size] @ List.map (fun (v,_) -> MId v) args)) in
+       define (render ds body) (sized n) (Global.env ()) (Evd.from_env (Global.env ()))) arms;
++    DerivedSoundness.component (List.map (fun (name, _, _, ds) ->
++      let n = var_to_string name in
++      let constrained = List.exists (fun ((member,_,_,_,_),_,c) -> member = n && c) component in
++      let ((_,_,_,base,recursive),_,_) = List.find (fun ((member,_,_,_,_),_,_) -> member = n) component in
++      (* The compiler moves newly mutual rules from base to the end of the
++         recursive list after resolving cross-mode calls inside this SCC. *)
++      let base,recursive = if List.length component = 1 then base,recursive else
++        let moved,base = List.partition (fun ((steps,_),_,_,_,_) ->
++          List.exists (function
++            | S_UC (_,SrcMutrec _,_,_) | S_ST (_,SrcMutrec _,_)
++            | S_Check (SrcMutrec _,_) -> true | _ -> false) steps) base in
++        base,recursive @ moved in
++      let constructors = List.map (fun (_,_,_,_,constructor) -> constructor) in
++      raw n, sized n, ds, constrained, constructors base, constructors recursive) arms);
+     (* Build the computational class value, but do not register helper hints. *)
+     register_schedule_instances ~local:true [List.filter (fun ((name,_,_,_,_),ds,constrained) ->
+       name = root || (not constrained && (ds = D_Gen || ds = D_Enum))) component];

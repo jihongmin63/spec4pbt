@@ -1,0 +1,2056 @@
+--- a/plugin/budgetAwareScore.ml
++++ b/plugin/budgetAwareScore.ml
+@@ -214,7 +214,7 @@
+   required_dependencies key (candidate_steps candidate)
+ 
+ let step_score context key = function
+-  | S_UC (_, src, _) ->
++  | S_UC (_, src, _, _) ->
+     (match source_args src with
+      | Error _ as error -> error
+      | Ok _ -> Ok { empty with density = Total;
+@@ -268,7 +268,7 @@
+     let finitely_pinnable = ref [] in
+     let add set name = if not (List.mem name !set) then set := name :: !set in
+     List.iter (function
+-      | S_UC (name, _, _) -> add all_produced name
++      | S_UC (name, _, _, _) -> add all_produced name
+       | S_ST (outputs, src, _) ->
+         List.iter (fun (name, _) -> add all_produced name) outputs;
+         (match source_relation src with
+--- a/plugin/cardinalityScore.ml
++++ b/plugin/cardinalityScore.ml
+@@ -179,9 +179,9 @@
+     | Some c -> Some c
+     | None -> ctx.mode_count rel positions D_Enum in
+   List.fold_left (fun score step -> match step with
+-    | S_UC (v, SrcNonrec ty, _) ->
++    | S_UC (v, SrcNonrec ty, _, _) ->
+       Hashtbl.replace produced v (ctx.type_class ty); score
+-    | S_UC (v, _, _) -> Hashtbl.replace produced v ctx.recursive_count; score
++    | S_UC (v, _, _, _) -> Hashtbl.replace produced v ctx.recursive_count; score
+     | S_Let (v, _) -> Hashtbl.replace produced v (Some One); score
+     | S_ST (outputs, src, ps) ->
+       let outs = List.map fst outputs in
+@@ -276,10 +276,10 @@
+    recursion is polynomial. Check modes have at most one solution. *)
+ let constructor_count ctx (steps : schedule_step list) =
+   let is_rec = function
+-    | S_ST (_, (SrcRec _ | SrcMutrec _), _) | S_UC (_, (SrcRec _ | SrcMutrec _), _) -> true
++    | S_ST (_, (SrcRec _ | SrcMutrec _), _) | S_UC (_, (SrcRec _ | SrcMutrec _), _, _) -> true
+     | _ -> false in
+   let fanout steps = List.fold_left (fun acc step -> match step with
+-    | S_UC (_, SrcNonrec ty, _) -> times_opt acc (ctx.type_class ty)
++    | S_UC (_, SrcNonrec ty, _, _) -> times_opt acc (ctx.type_class ty)
+     | S_ST (outputs, SrcNonrec (DTyCtr (rel, args)), ps) ->
+       let outs = List.map fst outputs in
+       let idx = List.concat (List.mapi (fun i a -> match a with
+--- a/plugin/genericLib.mli
++++ b/plugin/genericLib.mli
+@@ -103,7 +103,7 @@
+   | SrcDef of var * rocq_constr list
+ 
+ type schedule_step =
+-  | S_UC of var * source * producer_sort
++  | S_UC of var * source * producer_sort * bool (* exhaustive generated enum *)
+   | S_ST of (var * rocq_type (*** (int list) list*)) list * source * producer_sort (* the (int list) list for each var means the list of all occurences of the same variable
+                                                                                         that we wish to produce, any other instance of the var is an input *)
+   | S_Check of source * bool
+@@ -123,6 +123,11 @@
+ (** The full applied relation of a self-recursive step, whose source keeps
+     only input arguments, given the derivation's relation and output positions. *)
+ val recursive_request : constructor * int list -> schedule_step -> rocq_constr option
++
++(** Deterministic constructor planning in original premise order. *)
++val source_order_schedule : label:string ->
++  (var * rocq_type) list -> rocq_type list -> var list ->
++  constructor * int list -> derive_sort -> schedule_step list
+ 
+ (** With [select_groups], a constructor whose hypotheses split into two or
+     more footprint-disjoint groups is searched group by group. The callback
+@@ -227,7 +232,7 @@
+ 
+ val product_free_rocq_type_to_mexp : rocq_type -> mexp
+ 
+-val schedule_to_mexp : schedule -> mexp -> mexp -> mexp -> mexp
++val schedule_to_mexp : ?trace_label:string -> schedule -> mexp -> mexp -> mexp -> mexp
+ 
+ val mexp_to_constr_expr : mexp -> derive_sort -> Constrexpr.constr_expr
+ 
+@@ -260,6 +265,7 @@
+ 
+ (* val inductive_schedules_to_constr_expr : (inductive_schedule * derive_sort * bool) list list -> string -> Constrexpr.constr_expr *)
+ 
++val map_inductive_sources : (source -> source) -> inductive_schedule -> inductive_schedule
+ val inductive_schedules_to_def_mexps : (inductive_schedule * derive_sort * bool) list list -> string -> (var * mexp * derive_sort) list list 
+ 
+ val inductive_schedules_to_def_constr_exprs : (inductive_schedule * derive_sort * bool) list list -> string -> (var * Constrexpr.constr_expr) list list
+--- a/plugin/publicDerive.ml.cppo
++++ b/plugin/publicDerive.ml.cppo
+@@ -159,7 +159,7 @@
+   let _, context, term = strip env [] term in
+   let head, args = Compat.edecompose_app sigma term in
+   let relation = match EConstr.kind sigma head with
+-    | Constr.Ind (ind, _) -> Nametab.shortest_qualid_of_global Names.Id.Set.empty (Names.GlobRef.IndRef ind)
++    | Constr.Ind (ind, _) -> Libnames.qualid_of_path (Nametab.path_of_global (Names.GlobRef.IndRef ind))
+     | _ -> CErrors.user_err (Pp.str "Expected an inductive predicate application.") in
+   let output_positions = List.map (fun id ->
+     let positions = List.mapi (fun i arg ->
+@@ -208,8 +208,26 @@
+   let tuple_term ids = match List.map var ids with
+     | t :: ts -> List.fold_left (fun a b -> explicit "Coq.Init.Datatypes.pair" [hole; hole; a; b]) t ts
+     | [] -> assert false in
++  (* These lambdas enclose the original request syntax before elaboration.
++     Reserve every free syntax identifier (including globals and Section
++     variables), output pattern name and named context entry. Allocate all
++     wrapper binders from one set so neither an input nor an output can be
++     captured, regardless of spelling or the fresh-name suffix. *)
++  let used = ref (Constrexpr_ops.free_vars_of_constr_expr r.body) in
++  List.iter (fun id -> used := Names.Id.Set.add id !used)
++    (r.free @ r.user_order @ r.in_order);
++  List.iter (fun decl -> used := Names.Id.Set.add
++    (Context.Named.Declaration.get_id decl) !used)
++    (Environ.named_context (Global.env ()));
++  let fresh_wrapper_name base =
++    let rec choose suffix =
++      let id = Names.Id.of_string
++        (base ^ (if suffix < 0 then "" else string_of_int suffix)) in
++      if Names.Id.Set.mem id !used then choose (suffix + 1)
++      else (used := Names.Id.Set.add id !used; id) in
++    choose (-1) in
+   let fun_match result =
+-    let p = Names.Id.of_string "qc_reordered" in
++    let p = fresh_wrapper_name "qc_reordered" in
+     CAst.make (CLambdaN ([CLocalAssum ([CAst.make (Names.Name p)],
+ #if COQ_VERSION >= (8, 20, 0)
+       None,
+@@ -222,7 +240,7 @@
+   (* The class predicate takes one tupled argument, so a curried request
+      [fun y x => R x y] is declared at its tupled form [fun '(y, x) => R x y]. *)
+   let request =
+-    let p = Names.Id.of_string "qc_request" in
++    let p = fresh_wrapper_name "qc_request" in
+     CAst.make (CLambdaN ([CLocalAssum ([CAst.make (Names.Name p)],
+ #if COQ_VERSION >= (8, 20, 0)
+       None,
+@@ -239,7 +257,8 @@
+       "QuickChick.DependentClasses.Build_GenSizedSuchThat",
+       "QuickChick.DependentClasses.arbitrarySizeST",
+       "QuickChick.Generators.bindGen", "QuickChick.Generators.returnGen" in
+-  let n = Names.Id.of_string "qc_size" and o = Names.Id.of_string "qc_result" in
++  let n = fresh_wrapper_name "qc_size" in
++  let o = fresh_wrapper_name "qc_result" in
+   let lambda id body = CAst.make (CLambdaN ([CLocalAssum ([CAst.make (Names.Name id)],
+ #if COQ_VERSION >= (8, 20, 0)
+       None,
+--- a/plugin/relationInfo.ml.cppo
++++ b/plugin/relationInfo.ml.cppo
+@@ -523,7 +523,7 @@
+    Nonrecursive producer calls need a separate dependency certificate. *)
+ let fixed_step_density ds (step : schedule_step) : rule_density option =
+   match step with
+-  | S_UC (_, (SrcNonrec _ | SrcRec _), _) -> Some Total
++  | S_UC (_, (SrcNonrec _ | SrcRec _), _, _) -> Some Total
+   | S_Check ((SrcNonrec _ | SrcRec _), polarity) ->
+     Some (if polarity then Checking else Partial)
+   | S_ST (_, SrcRec _, _) ->
+@@ -534,7 +534,7 @@
+   | S_Let _ -> Some Total
+   | S_ST (_, SrcNonrec _, _) -> None
+   | S_ST (_, (SrcMutrec _ | SrcDef _), _)
+-  | S_UC (_, (SrcMutrec _ | SrcDef _), _)
++  | S_UC (_, (SrcMutrec _ | SrcDef _), _, _)
+   | S_Check ((SrcMutrec _ | SrcDef _), _) -> None
+ 
+ let rec collect_leaves (tree : pattern_coverage_tree) : (pattern * constructor list) list =
+--- a/plugin/rocqExpr.ml.cppo
++++ b/plugin/rocqExpr.ml.cppo
+@@ -226,11 +226,11 @@
+       end
+       else if isInd ty then begin
+         let (ind, _) = destInd ty in
+-        Some (TyCtr (Nametab.shortest_qualid_of_global Id.Set.empty (GlobRef.IndRef ind), []))
++        Some (TyCtr (qualid_of_path (Nametab.path_of_global (GlobRef.IndRef ind)), []))
+       end
+       else if isConst ty then begin
+         let (c,_) = destConst ty in 
+-        Some (TyCtr (qualid_of_ident (Label.to_id (Constant.label c)), []))
++        Some (TyCtr (qualid_of_path (Nametab.path_of_global (GlobRef.ConstRef c)), []))
+       end
+       else CErrors.user_err (str "Case Not Handled" ++ fnl())
+ 
+@@ -253,7 +253,7 @@
+   let dt_rep_from_oib i (oib : one_inductive_body) : sdt_rep option =
+     let ty_ctr = oib.mind_typename in
+     let cns = Option.map (fun mind -> List.init (Array.length oib.mind_consnames) (fun j ->
+-      Nametab.shortest_qualid_of_global Id.Set.empty (GlobRef.ConstructRef ((mind, i), j + 1)))) mind in
++      qualid_of_path (Nametab.path_of_global (GlobRef.ConstructRef ((mind, i), j + 1))))) mind in
+     parse_type_params oib.mind_arity_ctxt >>= fun ty_params ->
+     let result_ctr = TyCtr (qualid_of_ident ty_ctr, List.map (fun x -> TyParam x) ty_params) in
+     parse_constructors ?cns mib.mind_nparams ty_params result_ctr oib >>= fun ctr_reps ->
+--- a/plugin/rocqRelation.ml.cppo
++++ b/plugin/rocqRelation.ml.cppo
+@@ -19,6 +19,24 @@
+ #endif
+ 
+ let cnt = ref 0 
++
++(* Nametab contains globals, not source locals or generated binders. Share a
++   reservation domain through parsing, scheduling and emission. A nested helper
++   extends the same domain, so names in its returned IR stay reserved. The outer
++   operation restores the domain even on a rejected/rolled-back derivation. *)
++let local_name_scope : Names.Id.Set.t ref option ref = ref None
++
++let with_local_names names f =
++  match !local_name_scope with
++  | Some used -> used := Names.Id.Set.union names !used; f ()
++  | None ->
++      local_name_scope := Some (ref names);
++      Fun.protect ~finally:(fun () -> local_name_scope := None) f
++
++let reserve_local_name id = match !local_name_scope with
++  | Some used -> used := Names.Id.Set.add id !used
++  | None -> ()
++
+ 
+ let fresh_name n : Names.Id.t =
+     let base = Names.Id.of_string n in
+@@ -32,7 +50,11 @@
+       with Not_found -> false
+     in
+     (* Safe fresh name generation. *)
+-    Namegen.next_ident_away_from base is_visible_name
++    let unavailable id =
++      (match !local_name_scope with Some used -> Names.Id.Set.mem id !used | None -> false)
++      || is_visible_name id in
++    let id = Namegen.next_ident_away_from base unavailable in
++    reserve_local_name id; id
+ 
+ let make_up_name () : Names.Id.t =
+   let id = fresh_name (Printf.sprintf "mu%d_" (!cnt)) in
+@@ -107,12 +129,36 @@
+ (* Whether [s] names the library object written [path] with the Coq prefix. *)
+ let is_rocq_path s path = s = path || s = rocq_path path
+ 
++(* Logical syntax is determined by the referenced kernel constant, never by
++   a local binder's spelling or a user's constant with the same basename. *)
++let is_library_constant reference path =
++  match Nametab.locate reference,
++        Nametab.locate (Libnames.qualid_of_string (rocq_path path)) with
++  | Names.GlobRef.ConstRef actual, Names.GlobRef.ConstRef expected ->
++      Names.Constant.CanOrd.equal actual expected
++  | _ -> false
++  | exception Not_found -> false
++
++(* Keep global references independent of every later lexical binder. The
++   shortest visible name can be captured when the IR is emitted under locals.
++   Nametab's registered full path also handles module aliases and functors. *)
++let global_reference reference =
++  Libnames.qualid_of_path (Nametab.path_of_global reference)
++
+ let ty_ctr_of_string x = Libnames.qualid_of_string (rocq_path x)
+ let ty_ctr_to_ctr x = x
+ let constructor_to_string x = Libnames.string_of_qualid x
+ let constructor_of_string x = Libnames.qualid_of_string (rocq_path x)
+ 
+ (* Patterns in language that derivations target *)
++(* Pure IR tests provide metadata for synthetic constructors. Production
++   parsing always uses the kernel; there is no name-based fallback. *)
++let constructor_parameter_count = ref (fun c ->
++  let mind = match Nametab.locate c with
++    | Names.GlobRef.ConstructRef ((mind, _), _) -> mind
++    | _ -> CErrors.user_err (str "Expected a constructor pattern") in
++  (Environ.lookup_mind mind (Global.env ())).Declarations.mind_nparams)
++
+ type pat =
+   | PCtr of constructor * pat list
+   | PVar of var
+@@ -173,16 +219,56 @@
+      Printf.sprintf "~ ( %s )" (rocq_constr_to_string d)
+   | DHole -> "_"
+ 
+-let rocq_constr_to_pat (rc : rocq_constr) : pat = 
+-  let rec aux rc = 
+-    match rc with
+-    | DCtr (c, ds) -> PCtr (c, List.map aux ds)
+-    | DTyVar v -> PVar v
+-    | DTyParam _ -> PParam
+-    | DTyCtr _ -> PWild
+-    | _ -> failwith ("Not a valid pattern: " ^ rocq_constr_to_string rc)
+-  in
+-  aux rc
++(* All identifiers, including bound ones: free-variable collection alone is
++   insufficient when introducing an enclosing binder around a continuation. *)
++let rec pattern_identifiers used = function
++  | PVar v -> Names.Id.Set.add v used
++  | PCtr (_, ps) -> List.fold_left pattern_identifiers used ps
++  | PWild | PParam -> used
++
++let rec rocq_identifiers used = function
++  | DTyVar v | DTyParam v -> Names.Id.Set.add v used
++  | DProd ((v, ty), body) | DLambda (v, ty, body) ->
++      rocq_identifiers (rocq_identifiers (Names.Id.Set.add v used) ty) body
++  | DArrow (a, b) -> rocq_identifiers (rocq_identifiers used a) b
++  | DTyCtr (_, args) | DCtr (_, args) -> List.fold_left rocq_identifiers used args
++  | DApp (head, args) -> List.fold_left rocq_identifiers (rocq_identifiers used head) args
++  | DMatch (scrutinee, branches) -> List.fold_left (fun used (pat, body) ->
++      rocq_identifiers (pattern_identifiers used pat) body)
++      (rocq_identifiers used scrutinee) branches
++  | DNot body -> rocq_identifiers used body
++  | DHole -> used
++
++let binder_identifiers binders = List.fold_left (fun used (v, ty) ->
++  rocq_identifiers (Names.Id.Set.add v used) ty) Names.Id.Set.empty binders
++
++let kernel_identifiers used term =
++  let used = ref used in
++  let name = function Names.Name id -> used := Names.Id.Set.add id !used
++    | Names.Anonymous -> () in
++  let rec visit term =
++    (match Constr.kind term with
++    | Constr.Var id -> used := Names.Id.Set.add id !used
++    | Constr.Prod (annot, _, _) | Constr.Lambda (annot, _, _)
++    | Constr.LetIn (annot, _, _, _) -> name annot.Context.binder_name
++    | _ -> ());
++    Constr.iter visit term in
++  visit term; !used
++
++let environment_identifiers () = List.fold_left (fun used decl ->
++  Names.Id.Set.add (Context.Named.Declaration.get_id decl) used)
++  Names.Id.Set.empty (Environ.named_context (Global.env ()))
++
++let packet_identifiers oib =
++  let context used ctx = List.fold_left (fun used decl ->
++    let used = match Context.Rel.Declaration.get_name decl with
++      | Names.Name id -> Names.Id.Set.add id used | Names.Anonymous -> used in
++    let used = kernel_identifiers used (Context.Rel.Declaration.get_type decl) in
++    match decl with Context.Rel.Declaration.LocalDef (_, value, _) ->
++      kernel_identifiers used value | _ -> used) used ctx in
++  Array.fold_left (fun used (ctx, term) -> kernel_identifiers (context used ctx) term)
++    (context (environment_identifiers ()) oib.Declarations.mind_arity_ctxt)
++    oib.Declarations.mind_nf_lc
+ 
+ let type_info t = 
+   let rec type_info' (vars, hyps) = function
+@@ -245,11 +331,8 @@
+    nparams : number of <Type> parameters in the beginning
+    arg_names : argument names (type parameters, pattern specific variables 
+  *)
+-(* The name an inductive is referred to by: the shortest name that denotes it
+-   in the current scope, so that inductives of the same base name in different
+-   modules stay distinct. *)
+-let ind_name ind =
+-  Nametab.shortest_qualid_of_global Names.Id.Set.empty (Names.GlobRef.IndRef ind)
++(* Inductives, constructors and constants share the same global naming rule. *)
++let ind_name ind = global_reference (Names.GlobRef.IndRef ind)
+ 
+ let parse_dependent_type_internal i nparams ty self arg_names =
+   let rec aux locals i ty =
+@@ -287,19 +370,13 @@
+             ) (Some []) tms >>= fun tms' ->
+       match aux locals i ctr with
+       (* [not] is a constant, but must retain its logical scheduling form. *)
+-      | Some (DTyCtr (c, _)) when is_rocq_path (ty_ctr_to_string c) "Coq.Init.Logic.not" ->
++      | Some (DTyCtr (c, _)) when is_library_constant c "Coq.Init.Logic.not" ->
+           (match List.rev tms' with
+            | [predicate] -> Some (DNot predicate)
+            | _ -> failwith "Not a valid negation")
+       | Some (DTyCtr (c, _)) -> Some (DTyCtr (c, List.rev tms'))
+       | Some (DCtr (c, _)) -> Some (DCtr (c, List.rev tms'))
+-      | Some (DTyVar x) -> 
+-         let xs = var_to_string x in 
+-         if is_rocq_path xs "Coq.Init.Logic.not" || xs = "not" then 
+-           match tms' with 
+-           | [c] -> Some (DNot c)
+-           | _   -> failwith "Not a valid negation"
+-         else Some (DApp (DTyVar x, List.rev tms'))
++      | Some (DTyVar x) -> Some (DApp (DTyVar x, List.rev tms'))
+       | Some head -> CErrors.user_err (str ("QuickChick cannot read an application of " ^ rocq_constr_to_string head) ++ fnl ())
+       | None -> CErrors.user_err (str "QuickChick cannot read an application head." ++ fnl ())
+     end
+@@ -310,23 +387,8 @@
+     end
+     else if Constr.isConstruct ty then begin
+       Error.msg_debug (str "Construct: " ++ debug_constr ty ++ fnl ());
+-      let (((mind, midx), idx),_) = Constr.destConstruct ty in                               
+-
+-      (* Lookup the inductive *)
+-      let env = Global.env () in
+-      Error.msg_debug (str (Printf.sprintf "ACONSTR: %s" (Names.MutInd.to_string mind)) ++ fnl ());
+-      let mib = Environ.lookup_mind mind env in
+-
+-      (* Qualify the constructor by its inductive's module path, unless that is the
+-         current module. *)
+-      let names = String.split_on_char '.' (Names.MutInd.to_string mind) in
+-      let prefix = List.rev (List.tl (List.rev names)) in
+-      let qual = String.concat "." prefix in
+-      Error.msg_debug (str (Printf.sprintf "CONSTR: %s %s" qual (cwd_string ())) ++ fnl ());
+-      (* Constructor name *)
+-      let cname = Names.Id.to_string (mib.mind_packets.(midx).mind_consnames.(idx - 1)) in
+-      let cid = Libnames.qualid_of_string (if (qual = "") || (qual = cwd_string ())
+-                             then cname else qual ^ "." ^ cname) in
++      let (constructor, _) = Constr.destConstruct ty in
++      let cid = global_reference (Names.GlobRef.ConstructRef constructor) in
+       Some (DCtr (cid, []))
+     end
+     else if Constr.isProd ty then begin
+@@ -413,7 +475,7 @@
+       | Some body when Constr.isInd body || Constr.isConst body -> aux locals i body
+       | _ ->
+       (* Keep the qualified reference: a bare label may be mistaken for a binder. *)
+-      Some (DTyCtr (ty_ctr_of_string (Names.Constant.to_string x), []))
++      Some (DTyCtr (global_reference (Names.GlobRef.ConstRef x), []))
+     end
+     else if Constr.isSort ty then begin
+       if Constr.is_Prop ty then
+@@ -431,6 +493,7 @@
+   aux [] i ty
+ 
+ let parse_dependent_type ty =
++  with_local_names (kernel_identifiers (environment_identifiers ()) ty) (fun () ->
+ 
+     let (ctr_pats, result) = if Constr.isConst ty then ([],ty) else Term.decompose_prod ty in
+ 
+@@ -446,7 +509,8 @@
+     parse_dependent_type_internal (1 + (List.length ctr_pats)) 0 result None arg_names >>= fun result_ty ->
+     sequenceM (fun x -> x) (List.mapi (fun i ty -> parse_dependent_type_internal i 0 ty None arg_names) (List.map (Vars.lift (-1)) pat_types)) >>= fun types ->
+     Some (dep_arrowify result_ty pat_names types)
+-  
++  )
++
+ let dep_parse_type nparams param_names arity_ctxt self =
+   let len = List.length arity_ctxt in
+   (* Types of later indices can mention earlier indices as well as parameters.
+@@ -596,16 +660,16 @@
+     Some (ctr_id, dep_arrowify result_ty pat_names types)
+   in
+ 
+-  (* Constructors by their shortest names, as inductives are: a bare name may
+-     denote another global, such as a definition [Bool] shadowing [Z.Bool]. *)
++  (* Full global paths cannot be captured by constructor-local fields. *)
+   let cns = List.init (Array.length oib.Declarations.mind_consnames) (fun j ->
+-    Nametab.shortest_qualid_of_global Names.Id.Set.empty (Names.GlobRef.ConstructRef (ind, j + 1))) in
++    global_reference (Names.GlobRef.ConstructRef (ind, j + 1))) in
+   let lc =  List.map (fun (ctx, t) -> Term.it_mkProd_or_LetIn t ctx) (Array.to_list oib.Declarations.mind_nf_lc) in
+   sequenceM parse_constructor (List.combine cns lc)
+ 
+ (* Given a Coq constr corresponding to the type of an inductive 
+    with n arguments, convert it to our representation. *)
+ let oib_to_unparameterized_relation ?abstract_calls ind (oib : Declarations.one_inductive_body) : rocq_relation option =
++  with_local_names (packet_identifiers oib) (fun () ->
+     (* An anonymous type input (Type -> ...) still binds a parameter used by
+        constructor types. Give it a name before building the de Bruijn map. *)
+     let oib = { oib with Declarations.mind_arity_ctxt =
+@@ -620,6 +684,7 @@
+     dep_parse_constructors ?abstract_calls (List.length ty_params) ty_params ty_ctr ind oib >>= fun ctr_reps ->
+     dep_parse_type (List.length ty_params) ty_params oib.Declarations.mind_arity_ctxt ty_ctr >>= fun result_ty -> 
+     Some (ty_ctr, ty_params, ctr_reps, result_ty)
++  )
+ 
+ let oib_to_rocq_relation ind (oib : Declarations.one_inductive_body) : rocq_relation option =
+     let dtype = DTyCtr (ty_ctr_of_string "Type", []) in
+@@ -683,6 +748,70 @@
+     | Names.GlobRef.ConstructRef x -> x
+     | _ -> failwith ("Not a constructor: " ^ Libnames.string_of_qualid c)
+   with Not_found -> failwith ("Constructor not found: " ^ Libnames.string_of_qualid c)
++
++(* Pattern lowering is shared by equality premises and producer outputs.
++   Erase only uniform parameters and type fields reconstructed by a result
++   index. Every rigid/defined/repeated value field produces an equality
++   obligation; callers must append those checks after the match. *)
++let rocq_constr_to_pat ~is_known ~type_of ~variables_in_term (rc : rocq_constr) =
++  with_local_names (rocq_identifiers Names.Id.Set.empty rc) (fun () ->
++  let residuals = ref [] in
++  let bound = ref [] in
++  let all_known term = List.for_all is_known (variables_in_term term) in
++  let is_sort = function
++    | DTyCtr (c, []) -> List.mem (ty_ctr_to_string c) ["Type"; "Set"; "Prop"]
++    | _ -> false in
++  let fail message = CErrors.user_err (Pp.str ("QuickChick pattern: " ^ message)) in
++  let rec pattern = function
++    | DCtr (c, args) ->
++        let count = !constructor_parameter_count c in
++        (* Telescope metadata is needed only for rigid type candidates. Fresh
++           value patterns stay purely syntactic, as do standalone IR tests. *)
++        let metadata = lazy (
++          let ((mind, packet), ordinal) = locate_constructor c in
++          let mib = Environ.lookup_mind mind (Global.env ()) in
++          let context, conclusion =
++            mib.Declarations.mind_packets.(packet).Declarations.mind_nf_lc.(ordinal - 1) in
++          let rec telescope acc term = match Constr.kind term with
++            | Constr.Prod (_, ty, body) -> telescope (ty :: acc) body
++            | Constr.LetIn (_, value, _, body) -> telescope acc (Vars.subst1 value body)
++            | _ -> List.rev acc, term in
++          let fields, conclusion = telescope [] (Term.it_mkProd_or_LetIn conclusion context) in
++          if List.length fields <> List.length args then
++            fail "constructor field telescope does not match its arguments";
++          let _, indices = Compat.decompose_app_list conclusion in
++          fields, indices) in
++        PCtr (c, List.mapi (fun index arg ->
++          if index < count then PWild else
++          let rigid_type_candidate = match arg with
++            | DTyVar v -> is_known v && is_sort (type_of v)
++            | DTyParam _ | DTyCtr _ -> all_known arg
++            | _ -> false in
++          let type_field = if not rigid_type_candidate then false else
++            let fields, _ = Lazy.force metadata in
++            match List.nth_opt fields index with Some ty -> Constr.isSort ty | None -> false in
++          if type_field then
++            let fields, indices = Lazy.force metadata in
++            let rel = List.length fields - index in
++            if List.exists (fun t -> match Constr.kind t with
++              | Constr.Rel i -> i = rel | _ -> false) indices
++            then PWild
++            else fail "a rigid type field is not determined by a constructor index"
++          else pattern arg) args)
++    | DTyVar v when not (is_known v || List.mem v !bound) ->
++        bound := v :: !bound; PVar v
++    | (DTyVar _ | DTyCtr _) as term ->
++        let ty = match term with DTyVar v -> type_of v | _ -> DHole in
++        if is_sort ty then fail "a rigid type field requires an indexed refinement";
++        let fresh = make_up_name_str "eq_field" in
++        residuals := (ty, term, fresh) :: !residuals;
++        PVar fresh
++    | DTyParam _ -> fail "a rigid type field requires an indexed refinement"
++    | DHole -> fail "a pattern field cannot be an unspecified wildcard"
++    | term -> fail ("unsupported pattern " ^ rocq_constr_to_string term) in
++  let pat = pattern rc in
++  pat, List.rev !residuals, List.rev !bound
++  )
+ 
+ let locate_constant c =
+   try match Nametab.locate c with
+--- a/plugin/scheduleCode.ml.cppo
++++ b/plugin/scheduleCode.ml.cppo
+@@ -48,16 +48,22 @@
+     | PCtr (_, ps) -> List.concat_map pattern_vars ps
+     | PParam | PWild -> [] in
+   let without bound = List.filter (fun v -> not (List.mem v bound)) in
+-  let rec collect_tyvars = function
++  (* Collect constructor-local dependencies through every IR form. Uniform
++     DTyParam inputs are already fixed; they are not schedulable local fields.
++     Binder domains are outside their scope, and match binders scope only the
++     corresponding branch. In particular, negation does not close its body. *)
++  let[@warning "+8"] rec collect_tyvars = function
+     | DTyVar x -> [x]
+-    | DCtr (_, ds) -> List.concat (List.map collect_tyvars ds)
+-    | DApp (d, ds) -> List.concat (List.map collect_tyvars (d :: ds))
+-    | DTyCtr (_, ds) -> List.concat (List.map collect_tyvars ds)
+-    | DLambda (v, _, body) -> without [v] (collect_tyvars body)
++    | DCtr (_, ds) | DTyCtr (_, ds) -> List.concat_map collect_tyvars ds
++    | DApp (d, ds) -> List.concat_map collect_tyvars (d :: ds)
++    | DLambda (v, domain, body) | DProd ((v, domain), body) ->
++      collect_tyvars domain @ without [v] (collect_tyvars body)
++    | DArrow (domain, body) -> collect_tyvars domain @ collect_tyvars body
+     | DMatch (scrutinee, branches) ->
+       collect_tyvars scrutinee @
+       List.concat_map (fun (p, body) -> without (pattern_vars p) (collect_tyvars body)) branches
+-    | _ -> []
++    | DNot body -> collect_tyvars body
++    | DTyParam _ | DHole -> []
+   in
+   remove_duplicates (collect_tyvars hyp)
+ 
+@@ -169,7 +175,7 @@
+   | PS_InstVars of var list (* Instantiate variables unconstrainedly *)
+ 
+ type schedule_step =
+-  | S_UC of var * source * producer_sort
++  | S_UC of var * source * producer_sort * bool (* exhaustive generated enum *)
+   | S_ST of (var * rocq_type (*** (int list) list*)) list * source * producer_sort (* the (int list) list for each var means the list of all occurences of the same variable
+                                                                                         that we wish to produce, any other instance of the var is an input *)
+   | S_Check of source * bool (* Source and polarity (true or negated)*)
+@@ -178,7 +184,7 @@
+ 
+ let schedule_step_to_string (s : schedule_step) =
+   match s with
+-  | S_UC (v, s, ps) -> Printf.sprintf "%s <-%s %s" (var_to_string v) (match ps with PS_E -> "E" | PS_G -> "G") (source_to_string s) 
++  | S_UC (v, s, ps, _) -> Printf.sprintf "%s <-%s %s" (var_to_string v) (match ps with PS_E -> "E" | PS_G -> "G") (source_to_string s) 
+   | S_ST (vs, s, ps) -> Printf.sprintf "(%s) <-%s %s" (String.concat ", " (List.map (fun (v, t) -> Printf.sprintf "%s : %s" (var_to_string v) (rocq_constr_to_string t)) vs)) (match ps with PS_E -> "E" | PS_G -> "G") (source_to_string s) 
+   | S_Check (s,pol) -> Printf.sprintf "check %s%s" (if pol then "" else "~ ")(source_to_string s)
+   | S_Match (v, p) -> Printf.sprintf "match %s with %s" (var_to_string v) (pat_to_string p)
+@@ -531,58 +537,6 @@
+   | PS_E -> m_enumSized ty fuel
+   | PS_G -> m_arbitrarySized ty fuel
+ 
+-(* Whether every value of [ty] is enumerated at any size: a non-recursive
+-   inductive whose constructors' fields are all such types, after unfolding
+-   definitions. Anything else, including type parameters, functions and
+-   recursive types such as lists, may be cut short by the size bound. *)
+-let enumeration_complete (ty : rocq_type) : bool =
+-  let env = Global.env () in
+-  let rec ind_complete visited ((mind, _) as ind) params =
+-    if List.exists (Names.Ind.CanOrd.equal ind) visited then false else
+-    let mib = Environ.lookup_mind mind env in
+-    Array.length mib.Declarations.mind_packets = 1 &&
+-    let oib = mib.Declarations.mind_packets.(0) in
+-    let npars = mib.Declarations.mind_nparams in
+-    List.length params = npars &&
+-    Array.for_all (fun (ctx, _) ->
+-      (* [ctx] holds the parameters, then the fields, innermost first. *)
+-      let binders = List.rev ctx in
+-      List.length binders >= npars &&
+-      let fields = CList.skipn npars binders in
+-      (* [fields] is outermost first; a field's [Rel i] up to its position is
+-         an earlier field (a dependency), beyond that a parameter, and beyond
+-         the parameters the inductive itself. *)
+-      List.for_all (fun (k, decl) ->
+-        match decl with
+-        | Context.Rel.Declaration.LocalDef _ -> false
+-        | Context.Rel.Declaration.LocalAssum (_, t) ->
+-          constr_complete (ind :: visited) (fun i ->
+-            if i <= k then None
+-            else if i - k <= npars then Some (List.nth params (npars - (i - k)))
+-            else None) t)
+-        (List.mapi (fun k d -> (k, d)) fields)) oib.Declarations.mind_nf_lc
+-  and constr_complete visited rel t =
+-    let (head, args) = Compat.decompose_app_list t in
+-    match Constr.kind head with
+-    | Constr.Rel i when args = [] -> (match rel i with Some c -> c | None -> false)
+-    | Constr.Ind (ind, _) ->
+-      ind_complete visited ind (List.map (constr_complete visited rel) args)
+-    | Constr.Const (c, u) when args = [] ->
+-      (match Environ.constant_opt_value_in env (c, u) with
+-       | Some body -> constr_complete visited rel body
+-       | None -> false)
+-    | _ -> false in
+-  let rec rocq_complete = function
+-    | DTyCtr (c, args) ->
+-      (match Nametab.locate c with
+-       | Names.GlobRef.IndRef ind -> ind_complete [] ind (List.map rocq_complete args)
+-       | Names.GlobRef.ConstRef c when args = [] ->
+-         constr_complete [] (fun _ -> None) (Compat.mkConst c)
+-       | _ -> false
+-       | exception Not_found -> false)
+-    | _ -> false in
+-  rocq_complete ty
+-
+ let such_that_producer (ps : producer_sort) vars p fuel =
+   let p_vars = List.map (fun v -> PVar v) vars in
+   let arg_tuple = pat_tuple_of_list p_vars in
+@@ -619,14 +573,17 @@
+ 
+ let m_negb_opt x = MApp (MConst "QuickChick.Decidability.negbOpt", [x])
+ 
++let unconstrained_source ps prod mfuel def_fuel child_sz =
++  match prod with
++  | SrcNonrec ty -> unconstrained_producer ps (product_free_rocq_type_to_mexp ty) def_fuel
++  | SrcRec (rec_f, args) -> rec_call mfuel rec_f child_sz args
++  | SrcMutrec (rec_f, args) -> mut_rec_call mfuel rec_f child_sz args
++  | SrcDef (def_f, args) -> def_call def_fuel def_f args
++
+ let schedule_step_to_mexp (step : schedule_step) mfuel (def_fuel : mexp) (child_sz : mexp) : mexp -> mexp = fun k ->
+   match step with
+-  | S_UC (v, prod, ps) -> 
+-    let producer = (match prod with
+-      | SrcNonrec ty -> unconstrained_producer ps (product_free_rocq_type_to_mexp ty) def_fuel
+-      | SrcRec (rec_f, args) -> rec_call mfuel rec_f child_sz args
+-      | SrcMutrec (rec_f, args) -> mut_rec_call mfuel rec_f child_sz args
+-      | SrcDef (def_f, args) -> def_call def_fuel def_f args) in
++  | S_UC (v, prod, ps, _) -> 
++    let producer = unconstrained_source ps prod mfuel def_fuel child_sz in
+     MBind (prod_sort_to_monad_sort ps, producer, [v], k)
+   | S_ST (vars_tys, prod, ps) -> 
+     let producer = (match prod with
+@@ -670,8 +627,58 @@
+ (* Maybe start this by checking that all the variables used/produced in the conclusion are actually created in the steps?*)
+   (* aux steps finally    *)
+ 
++(* Optional execution observation uses QuickChick's existing Show.trace,
++   which is an identity definition in Coq. Trace a thunk, then force it, so
++   extraction cannot evaluate the operation before printing its entry. For
++   generators/enumerators this thunk is inside run, not construction of G/E.
++   The same size and seed are forwarded without an extra bind or RNG split. *)
++let source_order_runtime_trace () =
++  match Sys.getenv_opt "QC_SOURCE_ORDER_RUNTIME_TRACE" with
++  | Some ("1" | "true" | "yes") -> true | _ -> false
++
++let source_order_operation = function
++  | S_ST _ -> "produce" | S_Check _ -> "check" | S_UC _ -> "input"
++  | S_Match _ -> "match" | S_Let _ -> "let"
++
++let source_order_event kind label ds index step = Printf.sprintf
++  "[source-order-%s] constructor=%s mode=%s step=%d operation=%s %s"
++  kind label (derive_sort_to_string ds) index (source_order_operation step)
++  (schedule_step_to_string step)
++
++let source_order_trace_body text ds body =
++  let string_ast = CAst.make (CPrim (String (text ^ "\n"))) in
++  let message = MEscape (CAst.make (
++#if COQ_VERSION >= (8, 19, 0)
++    CDelimiters (DelimUnboundedScope, "string", string_ast)
++#else
++    CDelimiters ("string", string_ast)
++#endif
++  )) in
++  let traced_thunk result =
++    let thunk = make_up_name_str "source_order_thunk" in
++    let unit_arg = make_up_name_str "source_order_unit" in
++    MLet (thunk,
++      MApp (MConst "QuickChick.Show.trace", [MHole; message;
++        MFun ([PVar unit_arg, Some (MConst "Coq.Init.Datatypes.unit")], result)]),
++      MApp (MId thunk, [MConst "Coq.Init.Datatypes.tt"])) in
++  let size = make_up_name_str "source_order_size" in
++  match ds with
++  | D_Gen | D_Thm ->
++      let seed = make_up_name_str "source_order_seed" in
++      MApp (MConst "QuickChick.Generators.MkGen", [MHole;
++        MFun ([PVar size, Some (MConst "Coq.Init.Datatypes.nat");
++               PVar seed, Some (MConst "QuickChick.RandomQC.RandomSeed")],
++          traced_thunk (MApp (MConst "QuickChick.Generators.run",
++            [MHole; body; MId size; MId seed])))])
++  | D_Enum ->
++      MApp (MConst "QuickChick.Enumerators.MkEnum", [MHole;
++        MFun ([PVar size, Some (MConst "Coq.Init.Datatypes.nat")],
++          traced_thunk (MApp (MConst "QuickChick.Enumerators.run",
++            [MHole; body; MId size])))])
++  | D_Check -> traced_thunk body
++
+ (* Rewrite the above schedule_to_mexp as a fold*)
+-let schedule_to_mexp ((steps, s_sort) : schedule) (mfuel : mexp) (def_fuel : mexp) (child_sz : mexp) : mexp =
++let schedule_to_mexp ?(trace_label="theorem") ((steps, s_sort) : schedule) (mfuel : mexp) (def_fuel : mexp) (child_sz : mexp) : mexp =
+   let finally = match s_sort with
+     | ProducerSchedule (is_constrained, ps, concl_outputs) -> MRet ((if is_constrained then m_Some MHole else (fun x -> x)) @@ product_free_rocq_type_to_mexp concl_outputs)
+     | CheckerSchedule -> MRet (m_Some m_bool m_true)
+@@ -680,16 +687,22 @@
+     | TheoremSchedule (concl, true) -> match_optbool (m_decOpt (product_free_rocq_type_to_mexp concl) m_fuel) (MRet (m_Some m_bool m_true)) (MRet (m_Some m_bool m_false)) MOutOfFuel
+     | TheoremSchedule (concl, false) -> match_optbool (product_free_rocq_type_to_mexp concl) (MRet (m_Some m_bool m_true)) (MRet (m_Some m_bool m_false)) MOutOfFuel
+   in
+-  List.fold_right (fun schd acc ->
+-    match s_sort, schd with
++  let ds = match s_sort with
++    | ProducerSchedule (_, PS_G, _) -> D_Gen
++    | ProducerSchedule (_, PS_E, _) -> D_Enum
++    | CheckerSchedule -> D_Check | TheoremSchedule _ -> D_Thm in
++  let tracing = source_order_runtime_trace () in
++  if tracing then List.iteri (fun index step ->
++    Feedback.msg_notice (str (source_order_event "emit" trace_label ds index step))) steps;
++  List.fold_right (fun (index, schd) acc ->
++    let body = match s_sort, schd with
+     (* In a checker or a constrained enumerator, an enumeration the size bound
+        may cut short ends in [None], so that a checker finding nothing in it
+        answers [None], not [Some false]. *)
+-    | (CheckerSchedule | ProducerSchedule (true, PS_E, _)), S_UC (v, SrcNonrec ty, PS_E)
+-      when not (enumeration_complete ty) ->
+-        let producer = unconstrained_producer PS_E (product_free_rocq_type_to_mexp ty) def_fuel in
++    | (CheckerSchedule | ProducerSchedule (true, PS_E, _)), S_UC (v, source, PS_E, false) ->
++        let producer = unconstrained_source PS_E source mfuel def_fuel child_sz in
+         MBind (MEOpt, MApp (MConst "QuickChick.Enumerators.enumIncomplete", [MHole; producer]), [v], acc)
+-    | TheoremSchedule _, S_UC (v, SrcNonrec ty, PS_G) ->
++    | TheoremSchedule _, S_UC (v, SrcNonrec ty, PS_G, _) ->
+         let producer = m_theoremArbitrarySized (product_free_rocq_type_to_mexp ty) def_fuel in
+         MBind (MGShrink, producer, [v], acc)
+     | TheoremSchedule _, S_ST (vars_tys, SrcNonrec ty, PS_G) ->
+@@ -701,7 +714,10 @@
+                 MApp (MConst "QuickChick.Decidability.theoremHypCheck", [hyp; MHole; m_fuel])) in
+         let paired = MApp (MConst "Coq.Init.Datatypes.pair", [MHole; MHole; producer; check]) in
+         MBind (MGOptShrink, paired, vars, acc)
+-    | _ -> schedule_step_to_mexp schd mfuel def_fuel child_sz acc) steps finally
++    | _ -> schedule_step_to_mexp schd mfuel def_fuel child_sz acc in
++    if tracing then source_order_trace_body
++      (source_order_event "exec" trace_label ds index schd) ds body else body)
++    (List.mapi (fun index step -> index, step) steps) finally
+ 
+ let fuel_zero = MConst "Coq.Init.Datatypes.O"
+ let fuel_max = MConst "QuickChick.Decidability.mutual_fuel"
+@@ -784,8 +800,8 @@
+ 
+ let schedule_step_dependence (s : schedule_step) : (rocq_constr * int list * derive_sort * bool) option =
+   match s with
+-  | S_UC (v, SrcNonrec (DTyParam param), ps) -> None (*Parameters handled elsewhere*)
+-  | S_UC (_, SrcNonrec t, ps) -> Some (t, [], (match ps with PS_E -> D_Enum | PS_G -> D_Gen), false)
++  | S_UC (v, SrcNonrec (DTyParam param), ps, _) -> None (*Parameters handled elsewhere*)
++  | S_UC (_, SrcNonrec t, ps, _) -> Some (t, [], (match ps with PS_E -> D_Enum | PS_G -> D_Gen), false)
+   | S_ST (vs, SrcNonrec (DTyCtr (ind, args)), ps) -> 
+     let output_vars = List.map fst vs in
+     let arg_vars = List.map (fun arg -> variables_in_hypothesis arg) args in 
+@@ -820,8 +836,8 @@
+   List.concat (List.map (fun (schd,_,_,_,_) -> schedule_dependents schd) (base_scheds @ rec_scheds))
+ 
+ let rec_count_step = function
+-  | S_UC (_, SrcRec _, _)
+-  | S_UC (_, SrcMutrec _, _)
++  | S_UC (_, SrcRec _, _, _)
++  | S_UC (_, SrcMutrec _, _, _)
+   | S_ST (_, SrcRec _, _)
+   | S_ST (_, SrcMutrec _, _)
+   | S_Check (SrcRec _, _)
+@@ -869,8 +885,25 @@
+             ^ " generator has nothing to produce when its fuel runs out.") ++ fnl ())
+   | _ -> MFail
+ 
++(* Source calls retain their identity until code emission: rewriting only
++   source tags cannot rename or capture an ordinary constructor-local value. *)
++let map_inductive_sources map_source (name, inputs, deps, base, recursive) =
++  let step = function
++    | S_UC (v, source, ps, complete) -> S_UC (v, map_source source, ps, complete)
++    | S_ST (vs, source, ps) -> S_ST (vs, map_source source, ps)
++    | S_Check (source, polarity) -> S_Check (map_source source, polarity)
++    | other -> other in
++  let rule ((steps, result), patterns, binders, weight, constructor) =
++    (List.map step steps, result), patterns, binders, weight, constructor in
++  name, inputs, deps, List.map rule base, List.map rule recursive
++
++let bind_recursive_source recursive_name = map_inductive_sources (function
++  | SrcRec (_, args) -> SrcRec (recursive_name, args)
++  | other -> other)
++
+ let inductive_schedule_to_mexp ?fuel_zero_body (is : inductive_schedule) (ds : derive_sort) (is_constrained : bool) : mexp =
+-  let (name, inputs, param_deps, base_scheds, rec_scheds) = is in
++  let recursive_name = fresh_name "qc_recursive" in
++  let (name, inputs, param_deps, base_scheds, rec_scheds) = bind_recursive_source recursive_name is in
+   Error.msg_debug (str ("Compiling inductive schedule: " ^ name) ++ fnl());
+   if ds = D_Thm && name = "theorem" then begin
+     let thm_mexp = 
+@@ -892,7 +925,7 @@
+                       List.map (fun ty -> PVar (fresh_name ("H" ^ var_to_string v)), Some ty) typeclasses) param_deps,
+                   base_k)
+     | _ -> 
+-      MFix (var_of_string "rec", (fuel_var, nat_ty) :: (var_of_string "init_size", nat_ty) :: (var_of_string "size", nat_ty) :: inputs @ 
++      MFix (recursive_name, (fuel_var, nat_ty) :: (var_of_string "init_size", nat_ty) :: (var_of_string "size", nat_ty) :: inputs @ 
+         List.concat_map (fun (v, typeclasses) -> 
+           List.map (fun ty -> fresh_name ("H" ^ var_to_string v), ty) typeclasses) param_deps,
+       
+@@ -910,18 +943,18 @@
+   let rec_count = rec_count_schedule in
+   let base_backtrack = 
+     let add_on = if is_constrained && (ds = D_Check || ds = D_Enum) && rec_scheds <> [] then [backtrack_decoration ds Base (MOutOfFuel)] else [] in
+-    List.map (fun (s, inp_pats, _, weight, _) ->
++    List.map (fun (s, inp_pats, _, weight, ctr) ->
+       let k = rec_count s in
+       let sz' = child_size (MId (var_of_string "size")) k in
+-      backtrack_decoration ~weight ds Base (match_pats inp_pats (MLet (var_of_string "size'", sz', schedule_to_mexp s (MId fuel_var) fuel_init_size sz')))) base_scheds @ add_on in
+-  let base_backtrack_for_all = List.map (fun (s, inp_pats, _, weight, _) ->
++      backtrack_decoration ~weight ds Base (match_pats inp_pats (MLet (var_of_string "size'", sz', schedule_to_mexp ?trace_label:ctr s (MId fuel_var) fuel_init_size sz')))) base_scheds @ add_on in
++  let base_backtrack_for_all = List.map (fun (s, inp_pats, _, weight, ctr) ->
+     let k = rec_count s in
+     let sz' = child_size (MId (var_of_string "size")) k in
+-    backtrack_decoration ~weight ds Base (match_pats inp_pats (MLet (var_of_string "size'", sz', schedule_to_mexp s (MId fuel_var) fuel_init_size sz')))) base_scheds in
+-  let rec_backtrack = List.map (fun (s, inp_pats, _, weight, _) ->
++    backtrack_decoration ~weight ds Base (match_pats inp_pats (MLet (var_of_string "size'", sz', schedule_to_mexp ?trace_label:ctr s (MId fuel_var) fuel_init_size sz')))) base_scheds in
++  let rec_backtrack = List.map (fun (s, inp_pats, _, weight, ctr) ->
+     let k = rec_count s in
+     let sz' = child_size (MId (var_of_string "size")) k in
+-    backtrack_decoration ~weight ds Rec (match_pats inp_pats (MLet (var_of_string "size'", sz', schedule_to_mexp s fuel_sizem fuel_init_size sz')))) rec_scheds in
++    backtrack_decoration ~weight ds Rec (match_pats inp_pats (MLet (var_of_string "size'", sz', schedule_to_mexp ?trace_label:ctr s fuel_sizem fuel_init_size sz')))) rec_scheds in
+   let all_backtrack = base_backtrack_for_all @ rec_backtrack in
+   let fun_name = var_of_string (name ^ derive_sort_to_string ds) in
+   let final_let fixp = 
+@@ -934,10 +967,10 @@
+     match base_scheds, fuel_zero_body with
+     | [], Some body -> body
+     | [], None -> schedule_failure name ds is_constrained
+-    | (s, inp_pats, _, _, _) :: _, _ ->
++    | (s, inp_pats, _, _, ctr) :: _, _ ->
+       let k = rec_count s in
+       let sz' = child_size (MId (var_of_string "size")) k in
+-      match_pats inp_pats (MLet (var_of_string "size'", sz', schedule_to_mexp s (MId fuel_var) fuel_init_size sz')) in
++      match_pats inp_pats (MLet (var_of_string "size'", sz', schedule_to_mexp ?trace_label:ctr s (MId fuel_var) fuel_init_size sz')) in
+   
+   final_let (prelude (MBacktrack (first, base_backtrack, is_constrained, ds)) (MBacktrack (first, all_backtrack, is_constrained, ds)) rec_scheds)
+  end
+@@ -967,12 +1000,12 @@
+       let params = inputs @ List.concat_map (fun (v, classes) ->
+         List.map (fun ty -> fresh_name ("H" ^ var_to_string v), ty) classes) param_deps in
+       if ds = D_Gen && not c then Some (name, params, base, recs) else None) ind_schds in
+-    let sched_body (s, inp_pats, _, _, _) =
++    let sched_body (s, inp_pats, _, _, ctr) =
+       let k = rec_count_schedule s in
+       let sz' = child_size (MId (var_of_string "size")) k in
+-      match_pats inp_pats (MLet (var_of_string "size'", sz', schedule_to_mexp s fuel_zero fuel_init_size sz')) in
++      match_pats inp_pats (MLet (var_of_string "size'", sz', schedule_to_mexp ?trace_label:ctr s fuel_zero fuel_init_size sz')) in
+     let calls ((steps, _), _, _, _, _) = List.filter_map (function
+-      | S_UC (_, (SrcRec (f, _) | SrcMutrec (f, _)), _)
++      | S_UC (_, (SrcRec (f, _) | SrcMutrec (f, _)), _, _)
+       | S_ST (_, (SrcRec (f, _) | SrcMutrec (f, _)), _)
+       | S_Check ((SrcRec (f, _) | SrcMutrec (f, _)), _) -> Some (var_to_string f)
+       | _ -> None) steps in
+@@ -1027,10 +1060,10 @@
+       match base_scheds, fuel_zero_body with
+       | [], Some body -> body
+       | [], None -> schedule_failure ind_schd_name ds is_constrained
+-      | (s, inp_pats, _, _, _) :: _, _ ->
++      | (s, inp_pats, _, _, ctr) :: _, _ ->
+         let k = rec_count_schedule s in
+         let sz' = child_size (MId (var_of_string "size")) k in
+-        match_pats inp_pats (MLet (var_of_string "size'", sz', schedule_to_mexp s fuel_zero fuel_init_size sz')) in
++        match_pats inp_pats (MLet (var_of_string "size'", sz', schedule_to_mexp ?trace_label:ctr s fuel_zero fuel_init_size sz')) in
+     let out_of_fuel =
+       (match ds, is_constrained with
+       | D_Gen, true | D_Enum, true | D_Check, _ | D_Thm, true -> MOutOfFuel
+@@ -1075,7 +1108,7 @@
+ 
+   let turn_def_calls_step (s : schedule_step) : schedule_step =
+     match s with
+-    | S_UC (v, src, ps) -> S_UC (v, update_source src, ps)
++    | S_UC (v, src, ps, complete) -> S_UC (v, update_source src, ps, complete)
+     | S_ST (vs, src, ps) -> S_ST (vs, update_source src, ps)
+     | S_Check (src, pol) -> S_Check (update_source src, pol)
+     | S_Match (v, p) -> S_Match (v, p)
+@@ -1093,7 +1126,7 @@
+ 
+   let (new_mutrec_scheds, new_base_scheds) = List.partition 
+     (fun ((steps,_),_,_,_,_) -> List.exists (function
+-    | S_UC (_, SrcMutrec _, _)
++    | S_UC (_, SrcMutrec _, _, _)
+     | S_ST (_, SrcMutrec _, _)
+     | S_Check (SrcMutrec _, _) -> true
+     | a -> false) steps) (new_scheds base_scheds)
+--- a/plugin/scheduleContext.ml.cppo
++++ b/plugin/scheduleContext.ml.cppo
+@@ -575,7 +575,7 @@
+   let scope = policy_scope names in
+   let local_types = List.fold_left (fun locals step ->
+     let outputs = match step with
+-      | S_UC (name, SrcNonrec typ, _) -> [name, typ]
++      | S_UC (name, SrcNonrec typ, _, _) -> [name, typ]
+       | S_ST (outputs, _, _) -> outputs
+       | _ -> [] in
+     List.fold_left (fun locals (name, typ) ->
+@@ -583,7 +583,7 @@
+       locals outputs) result_vars steps in
+   let dependencies = List.fold_left (fun acc step ->
+     let request = match step with
+-      | S_UC (_, SrcNonrec (DTyParam _ as parameter), ps) ->
++      | S_UC (_, SrcNonrec (DTyParam _ as parameter), ps, _) ->
+         Some (parameter, [], producer_sort_to_derive_sort ps, false)
+       | _ -> schedule_step_dependence step in
+     match request with
+@@ -663,7 +663,7 @@
+       Ok (view, polarity)) remaining in
+     let bound_names = List.filter (fun v -> not (List.mem v output_vars)) (List.map fst result_vars) @
+       List.concat_map (function
+-        | S_UC (v, _, _) | S_Let (v, _) -> [v]
++        | S_UC (v, _, _, _) | S_Let (v, _) -> [v]
+         | S_ST (outputs, _, _) -> List.map fst outputs
+         | S_Match (v, p) -> v :: pat_vars p
+         | S_Check _ -> []) steps
+@@ -673,7 +673,7 @@
+        hypotheses, of variables the committed steps bound, plus the floor's
+        count of variables that several remaining hypotheses share. *)
+     let step_bound = List.concat_map (function
+-      | S_UC (v, _, _) | S_Let (v, _) -> [v]
++      | S_UC (v, _, _, _) | S_Let (v, _) -> [v]
+       | S_ST (outputs, _, _) -> List.map fst outputs
+       | S_Match (_, p) -> pat_vars p
+       | S_Check _ -> []) steps in
+--- a/plugin/scheduleDerivation.ml.cppo
++++ b/plugin/scheduleDerivation.ml.cppo
+@@ -14,6 +14,7 @@
+    in the memo the candidate was derived in. Cardinality, which is
+    experimental, ranks theorems by density. *)
+ type theorem_score =
++  | ThmSourceOrder
+   | ThmDensity of ScheduleRanking.features
+   | ThmBudget of BudgetAwareScore.score
+   | ThmCompiled of PolicyRegistry.compiled * PolicyRegistry.score
+@@ -37,6 +38,7 @@
+ (* Negative when [a] ranks before [b]. Equal scores keep search order. *)
+ let compare_theorem_scores (a, id_a) (b, id_b) =
+   let by_score = match a, b with
++    | ThmSourceOrder, ThmSourceOrder -> 0
+     | ThmDensity fa, ThmDensity fb ->
+       ScheduleRanking.compare ~prefer_dense:true (schedule_ranking_policy ()) fa fb
+     | ThmBudget sa, ThmBudget sb -> BudgetAwareScore.compare sa sb
+@@ -47,6 +49,7 @@
+   if by_score <> 0 then by_score else compare id_a id_b
+ 
+ let theorem_score_to_string = function
++  | ThmSourceOrder -> "source order"
+   | ThmDensity f -> Printf.sprintf "density %s, %d variable uses"
+       (density_to_string (match f.ScheduleRanking.density_rank with
+         | 0 -> Checking | 1 -> Backtracking | 2 -> Neutral | 3 -> Partial | _ -> Total))
+@@ -54,101 +57,19 @@
+   | ThmBudget score -> BudgetAwareScore.to_string score
+   | ThmCompiled _ -> "compiled policy score"
+ 
+-(* The [keep] best theorem candidates, best first, each with its schedule,
+-   score, and the memos it was derived in. Under the density family, a
+-   candidate whose lower bound cannot beat the [keep]-th best scored so far
+-   is skipped without being scored: with [keep] = 1 this is the incumbent
+-   of plain [quickchick]. Other rankings score every candidate. *)
++(* Preserve the indexed tactic interface with exactly one source-order
++   plan. No ranking, pruning, grouping, or candidate score is evaluated. *)
+ let ranked_theorem_schedules ?(keep = max_int) (thm : rocq_type) =
+-  let density_family = compiled_ranking () = None && not (budget_aware_ranking ()) in
+-  let rank ~lazy_keep schedule_matches =
+-    let schedules = List.mapi (fun i ((steps, sort), ms, eqs) -> i,List.map (fun (v,p) -> S_Match (v,p)) ms, ((List.map check_eq eqs @ steps), sort)) schedule_matches in
+-    let initial_inductive_memo = !mode_memo in
+-    let initial_grade_memo = !grade_memo in
+-    (* The best [keep] density features so far, best first. *)
+-    let top = ref [] in
+-    let kth () = if List.length !top < keep then None else Some (List.nth !top (keep - 1)) in
+-    let scored = Fun.protect
+-      ~finally:(fun () ->
+-        mode_memo := initial_inductive_memo;
+-        grade_memo := initial_grade_memo)
+-      (fun () -> List.filter_map (fun (i, ms_steps, schd) ->
+-        mode_memo := with_stable_entries initial_inductive_memo;
+-        grade_memo := initial_grade_memo;
+-        if lazy_keep && (match kth () with
+-            | Some incumbent -> theorem_candidate_loses ~incumbent ms_steps schd
+-            | None -> false)
+-        then begin
+-          collect_stable_entries initial_inductive_memo;
+-          if schedule_trace_enabled () then
+-            Feedback.msg_notice (str (Printf.sprintf "[theorem-lazy] candidate=%d skipped\n" i));
+-          None
+-        end else
+-        match grade_schedule ms_steps schd with
+-        | exception (Unavailable_mode _ | Noninductive_dependency _) ->
+-          (* Some step has no usable mode: not a candidate. *)
+-          None
+-        | result ->
+-        if lazy_keep then begin
+-          let features = scored_schedule_features D_Thm i result in
+-          if schedule_trace_enabled () then
+-            Feedback.msg_notice (str (Printf.sprintf
+-              "[theorem-lazy] candidate=%d scored density=%d uses=%d\n" i
+-              features.ScheduleRanking.density_rank features.ScheduleRanking.variable_uses)
+-              ++ str (schedule_to_string schd));
+-          match kth () with
+-          | Some incumbent when ScheduleRanking.compare ~prefer_dense:true
+-              (schedule_ranking_policy ()) features incumbent >= 0 -> ()
+-          | _ ->
+-            let better a b = ScheduleRanking.compare ~prefer_dense:true
+-                (schedule_ranking_policy ()) a b < 0 in
+-            let rec insert = function
+-              | [] -> [features]
+-              | x :: rest -> if better features x then features :: x :: rest else x :: insert rest in
+-            top := List.filteri (fun j _ -> j < keep) (insert !top)
+-        end;
+-        collect_stable_entries initial_inductive_memo;
+-        let inductive_memo = !mode_memo in
+-        let grade_memo_after = !grade_memo in
+-        if are_schedule_steps_valid i result then
+-          Some (i, result, inductive_memo, grade_memo_after)
+-        else None) schedules) in
+-    let with_scores = Fun.protect
+-      ~finally:(fun () ->
+-        mode_memo := initial_inductive_memo;
+-        grade_memo := initial_grade_memo)
+-      (fun () -> List.map (fun ((i, result, inductive_memo, grade_memo_after) as entry) ->
+-        mode_memo := inductive_memo;
+-        grade_memo := grade_memo_after;
+-        (theorem_score i result, i), entry) scored) in
+-    let ranked = List.sort (fun (a, _) (b, _) -> compare_theorem_scores a b) with_scores in
+-    let ranked = if lazy_keep then List.filteri (fun j _ -> j < keep) ranked else ranked in
+-    List.map (fun ((score, _), (_, ((steps_density, sort) as scored_schedule), inductive_memo, grade_memo_after)) ->
+-      let density = representative_density D_Thm scored_schedule in
+-      let num_var_uses = get_num_var_uses scored_schedule D_Thm in
+-      scored_schedule,
+-      ((List.map fst steps_density, sort), density, num_var_uses,
+-       inductive_memo, grade_memo_after), score) ranked in
+-  let matches select_groups =
+-    UnifyQC.type_to_schedules ?select_groups thm None None [] [] D_Thm true in
+-  let lazy_keep = keep < max_int && density_family && theorem_lazy_scoring () in
+-  let ranked = rank ~lazy_keep (matches (grouped_selector D_Thm)) in
+-  let scores entries = List.map (fun (_, _, score) -> score) entries in
+-  let same_scores a b = List.length a = List.length b &&
+-    List.for_all2 (fun x y -> compare_theorem_scores (x, 0) (y, 0) = 0) a b in
+-  if lazy_keep && Sys.getenv_opt "QC_SCHEDULE_SCORE_PRUNING" = Some "verify" then begin
+-    let exhaustive = rank ~lazy_keep:false (matches (grouped_selector D_Thm)) in
+-    if not (same_scores (scores ranked)
+-              (List.filteri (fun j _ -> j < keep) (scores exhaustive))) then
+-      failwith "lazy theorem scoring changed the selected schedules"
+-  end;
+-  if schedule_group_mode () = `Verify then begin
+-    let best entries = match scores entries with s :: _ -> [s] | [] -> [] in
+-    let joint = rank ~lazy_keep (matches None) in
+-    if not (same_scores (best joint) (best ranked)) then
+-      failwith "grouped theorem schedule search changed the best score"
+-  end;
+-  ranked
++  if keep <= 0 then [] else
++  match UnifyQC.type_to_schedules ~source_order:true thm None None [] [] D_Thm true with
++  | [((steps, sort), matches, eqs)] ->
++      let preparation = List.map (fun (v, p) -> S_Match (v, p)) matches
++        @ List.map check_eq eqs in
++      let schedule = preparation @ steps, sort in
++      ensure_source_order_dependencies D_Thm schedule;
++      let annotated = List.map (fun step -> step, Partial) (fst schedule), sort in
++      [annotated, (schedule, Partial, 0, !mode_memo, !grade_memo), ThmSourceOrder]
++  | _ -> CErrors.user_err (str "QuickChick source-order expected one theorem plan.")
+ 
+ let all_theorem_schedules ?keep thm =
+   List.map (fun (_, entry, _) -> entry) (ranked_theorem_schedules ?keep thm)
+@@ -188,9 +109,9 @@
+   | DTyVar v -> failwith "lookup_and_remove_inductive_schedule: Need to handle instances of parameter type variables, like A in list A"
+   | _ -> failwith ("lookup_and_remove_inductive_schedule: not a DTyCtr or DTyVar: " ^ rocq_constr_to_string ind_instance)
+ 
+-let update_source step src =
++let update_source ~enum_complete step src =
+   match step with
+-  | S_UC (v,_,ps) -> S_UC (v, src, ps)
++  | S_UC (v,_,ps,_) -> S_UC (v, src, ps, enum_complete)
+   | S_Check (_,pol) -> S_Check (src, pol)
+   | S_ST (vs,_,ps) -> S_ST (vs, src, ps)
+   | S_Match (v,pat) -> S_Match (v, pat)
+@@ -212,8 +133,8 @@
+ 
+   let aux step =
+     match step with
+-    | S_UC (v, SrcRec (f, args), ps) ->
+-      S_UC (v, rec_call_add_typeclass_holes f args typeclass_count, ps)
++    | S_UC (v, SrcRec (f, args), ps, complete) ->
++      S_UC (v, rec_call_add_typeclass_holes f args typeclass_count, ps, complete)
+     | S_ST (vs, SrcRec (f, args), ps) ->
+       S_ST (vs, rec_call_add_typeclass_holes f args typeclass_count, ps)
+     | S_Check (SrcRec (f, args), pol) ->
+@@ -225,15 +146,35 @@
+ 
+ let nonrecursive_type step =
+   match step with
+-  | S_UC (_,SrcNonrec ty,_)
++  | S_UC (_,SrcNonrec ty,_, _)
+   | S_ST (_,SrcNonrec ty,_) 
+   | S_Check (SrcNonrec ty,_) -> ty
+   | S_Match _ -> failwith "nonrecursive_type: step must not be a match"
+   | S_Let _ -> failwith "nonrecursive_type: step must not be a let"
+   | _ -> failwith "nonrecursive_type: step must have nonrecursive source"
+ 
+-let insert_mutrec_call name ois step opt param_typeclasses =
+-  update_source step (nonrec_to_mutrec_call name ois (nonrecursive_type step) opt param_typeclasses)
++(* Coverage belongs to this generated producer, not to its type's spelling.
++   Existing/abstract dictionaries have unknown coverage. A generated finite
++   constructor tree is exhaustive only if every enumerated field is too.
++   Cycles, checks and constrained producers are deliberately not certified. *)
++let rec derived_enum_complete visited ((name, _, dictionaries, base, recursive), ds, constrained) =
++  ds = D_Enum && not constrained && dictionaries = [] && recursive = [] &&
++  not (List.mem name visited) &&
++  let visited = name :: visited in
++  List.for_all (fun ((steps, _), _, _, _, _) ->
++    List.for_all (function
++      | S_UC (_, _, PS_E, true) -> true
++      | S_UC (_, SrcNonrec ty, PS_E, false) ->
++          let dep = ty, [], D_Enum, false in
++          if resolved_dependency dep then false else
++          (match lookup_and_remove_inductive_schedule dep false with
++           | Some producer -> derived_enum_complete visited producer
++           | None -> false)
++      | S_Let _ -> true
++      | S_UC _ | S_ST _ | S_Check _ | S_Match _ -> false) steps) base
++
++let insert_mutrec_call ~enum_complete name ois step opt param_typeclasses =
++  update_source ~enum_complete step (nonrec_to_mutrec_call name ois (nonrecursive_type step) opt param_typeclasses)
+ 
+ let insert_mutrec_calls ?within ((schedule,matches) : schedule * (var * pat) list) : schedule * (var * pat) list =
+   let (schedule_steps_deps,schd_sort_dep) = schedule_with_dependents schedule in
+@@ -248,8 +189,10 @@
+                                            (match within with Some names when not (List.mem name names) -> None | _ -> found)
+                                        | None -> None)) with
+                                     | None -> step
+-                                    | Some ((ind_schd_name,_,param_typeclasses,_,_),ds,opt) ->
+-                                      let Some (_,ois,_,_) = depopt in insert_mutrec_call ind_schd_name ois step opt param_typeclasses)) 
++                                    | Some (((ind_schd_name,_,param_typeclasses,_,_),_,_) as producer) ->
++                                      let enum_complete = derived_enum_complete [] producer in
++                                      let (_,_,opt) = producer in
++                                      let Some (_,ois,_,_) = depopt in insert_mutrec_call ~enum_complete ind_schd_name ois step opt param_typeclasses)) 
+                         schedule_steps_deps in 
+           
+   let updated_sort = match schd_sort_dep with
+@@ -354,57 +297,11 @@
+ let concat_pair_map (f : 'a -> ('b list * 'c list)) (l : 'a list) : ('b list * 'c list) =
+   List.fold_left (fun (bs,cs) a -> let (b,c) = f a in (bs @ b, cs @ c)) ([],[]) l
+ 
+-let parse_ind_schd_name (ind_schd_name : string) : ty_ctr * int list * derive_sort * bool =
+-  if ind_schd_name = "theorem" then ty_ctr_of_string "theorem", [], D_Thm, true
+-  else begin
+-
+-  let parse_class_name (class_name : string) : derive_sort * bool = 
+-    match class_name with
+-    | "DecOpt" -> D_Check, true
+-    | "GenSized" -> D_Gen, false
+-    | "GenSizedSuchThat" -> D_Gen, true
+-    | "EnumSized" -> D_Enum, false
+-    | "EnumSizedSuchThat" -> D_Enum, true
+-    | _ -> failwith "parse_ind_schd_name: invalid class_name" 
+-  in
+-
+-  let parse_mode (mode : string) : int list =
+-    filter_mapi (fun i c -> if c = 'O' then Some i else if c = 'I' then None else failwith ("Incorrect character in mode: " ^ mode)) (List.of_seq @@ String.to_seq mode) 
+-  in
+-
+-  let parts = String.split_on_char '_' ind_schd_name in
+-  if List.length parts < 3 then failwith ("parse_ind_schd_name: invalid format" ^ ind_schd_name);
+-
+-  let grab_first_middle_and_last xs = 
+-    match xs with
+-    | first :: xs' ->
+-      let rec aux acc = function
+-        | [last] -> (List.rev acc, last)
+-        | x :: xs'' -> aux (x :: acc) xs''
+-        | _ -> failwith "grab_first_middle_and_last: not enough elements" in
+-      let (middle, last) = aux [] xs' in
+-      first, middle, last
+-    | _ -> failwith "grab_first_middle_and_last: not enough elements" in   
+-
+-  let class_name, ind_name_segments, mode = grab_first_middle_and_last parts in
+-
+-  let ind_name = match Hashtbl.find_opt schedule_relations ind_schd_name with
+-    | Some relation -> relation
+-    | None -> ty_ctr_of_string (String.concat "_" ind_name_segments) in
+-
+-  let ds, opt = parse_class_name class_name in
+-
+-  ind_name, parse_mode mode, ds, opt
+-  end
+-
+-let construct_ind_schd_name ((ind_name, argc, ois, ds, opt) : ty_ctr * int * int list * derive_sort * bool) : string =
+-  let class_name = match ds with
+-    | D_Check -> "DecOpt"
+-    | D_Gen -> if opt then "GenSizedSuchThat" else "GenSized"
+-    | D_Enum -> if opt then "EnumSizedSuchThat" else "EnumSized"
+-    | D_Thm -> "Theorem" in
+-  let mode = String.init argc (fun i -> if List.mem i ois then 'O' else 'I') in
+-  schedule_name class_name ind_name mode
++(* Metadata lookup, deliberately independent of display-name syntax. *)
++let parse_ind_schd_name = schedule_mode
++
++let construct_ind_schd_name (ind_name, _argc, ois, ds, opt) =
++  schedule_name ind_name ois ds opt
+ 
+ let collect_all_used_inductive_schd_names ind_schd_name : string list * (((inductive_schedule * derive_sort * bool) * string list) StringMap.t ref)  = 
+   let inductive_dependency_map : ((inductive_schedule * derive_sort * bool) * string list) StringMap.t ref = ref StringMap.empty in
+@@ -543,7 +440,7 @@
+               (List.concat_map snd requirements))
+         | _ -> existing in
+       let step_requirements = function
+-        | S_UC (_, SrcNonrec ty, ps) ->
++        | S_UC (_, SrcNonrec ty, ps, _) ->
+           from_dependency ty [] (producer_sort_to_derive_sort ps) false
+         | S_ST (outputs, SrcNonrec relation, ps) ->
+           from_dependency relation (List.map fst outputs) (producer_sort_to_derive_sort ps) true
+@@ -829,7 +726,7 @@
+   let open GenericLib in
+   let rec typed_outputs = function
+     | [] -> []
+-    | S_UC (v, SrcNonrec ty, _) :: rest -> (v, ty) :: typed_outputs rest
++    | S_UC (v, SrcNonrec ty, _, _) :: rest -> (v, ty) :: typed_outputs rest
+     | S_ST (outputs, _, _) :: rest -> outputs @ typed_outputs rest
+     | _ :: rest -> typed_outputs rest in
+   let needed = ref [] in
+@@ -893,7 +790,7 @@
+   (match !public_declaration_names with
+   | None -> ()
+   | Some names -> List.iter (List.iter (fun (name, _) ->
+-      names := Names.Id.Map.add name (fresh_name (Names.Id.to_string name)) !names)) pieces);
++      names := Names.Id.Map.add name (fresh_name (schedule_declaration_base (Names.Id.to_string name))) !names)) pieces);
+   List.iter2 (fun component definitions ->
+     define_all [definitions];
+     register_schedule_instances ~local [component]) components pieces
+@@ -940,6 +837,7 @@
+   Feedback.msg_notice (prlist_with_sep fnl explain_one (root :: others))
+ 
+ let derive_schedule ind ois ds opt =
++  RocqRelation.with_local_names (RocqRelation.environment_identifiers ()) (fun () ->
+   match GenericLib.ind_reference_to_rocq_relations ind with
+     | Some (idx, rs) ->
+       reset_mode_memo ();
+@@ -983,6 +881,8 @@
+ (* Unavailable_mode and Noninductive_dependency reject one candidate inside
+    the search. One that reaches a command or the tactic means no candidate
+    was possible; report it instead of an anomaly. *)
++  )
++
+ let with_schedule_errors f =
+   try f () with
+   | Unavailable_mode constructor -> CErrors.user_err (str (
+--- a/plugin/schedulePruning.ml.cppo
++++ b/plugin/schedulePruning.ml.cppo
+@@ -248,7 +248,7 @@
+     let match_steps, (steps, _) = materialize triple in
+     let committed = match_steps @ steps in
+     let bound_by_prefix = List.concat_map (function
+-      | S_UC (v, _, _) | S_Let (v, _) -> [v]
++      | S_UC (v, _, _, _) | S_Let (v, _) -> [v]
+       | S_ST (outputs, _, _) -> List.map fst outputs
+       | S_Match (v, p) -> v :: pat_vars p
+       | S_Check _ -> []) committed in
+--- a/plugin/scheduleScoring.ml.cppo
++++ b/plugin/scheduleScoring.ml.cppo
+@@ -482,7 +482,7 @@
+ 
+ let add_bound_vars env step density = 
+   match step with
+-  | S_UC (v, _, _) -> (v,density) :: env
++  | S_UC (v, _, _, _) -> (v,density) :: env
+   | S_Check _ -> env
+   | S_ST (vs,_,_) -> (List.map (fun (v,_) -> v,density) vs) @ env
+   | S_Match (_, pat) -> (List.map (fun v -> v,density) (pat_vars pat)) @ env
+@@ -491,7 +491,7 @@
+ let get_num_var_uses ((steps, sort) : schedule_with_density) ds : int =
+   let get_step_score env (step, density) =
+     match step with
+-    | S_UC (_,s,_) -> num_source_bound_vars env s ds
++    | S_UC (_,s,_, _) -> num_source_bound_vars env s ds
+     | S_Check (s,_) -> num_source_bound_vars env s ds
+     | S_ST (_, s, _) -> num_source_bound_vars env s ds
+     | S_Match (v, _) -> 0
+--- a/plugin/scheduleSearch.ml.cppo
++++ b/plugin/scheduleSearch.ml.cppo
+@@ -154,10 +154,13 @@
+   | DCtr (_, args) | DApp (_, args) -> List.exists ty_ctor_constrains_variable args
+   | _ -> false
+ 
++(* Computed forms are inputs, even when they are logical expressions rather
++   than function applications. A free variable under negation/product cannot
++   be recovered by matching the resulting proposition as a constructor field. *)
+ and contains_function_call = function
+-  | DApp (_, _) | DLambda _ | DMatch _ -> true
++  | DApp _ | DLambda _ | DMatch _ | DNot _ | DProd _ | DArrow _ -> true
+   | DCtr (_, args) | DTyCtr (_, args) -> List.exists contains_function_call args
+-  | _ -> false
++  | DTyVar _ | DTyParam _ | DHole -> false
+ 
+ (* Pre-schedule scoring for pruning *)
+ type pre_schedule_score = {
+@@ -185,9 +188,26 @@
+   match h with
+   | DNot h -> let (h', p) = hyp_polarity h in (h', not p)
+   | DTyCtr (ind, args) -> (DTyCtr (ind, args), true)
+-  | _ -> failwith @@ "Hypothesis is not a type constructor" ^ rocq_constr_to_string h
++  | _ -> CErrors.user_err (Pp.str
++      ("QuickChick: unsupported premise head (local or computed predicate): " ^
++       rocq_constr_to_string h ^
++       ". Source-order derivation requires a global predicate head; " ^
++       "reformulate this premise before deriving."))
++
++(* Both match-producing paths must consume the converter's residuals. *)
++let constrained_pattern variables is_known arg =
++  with_local_names (rocq_identifiers (binder_identifiers variables) arg) (fun () ->
++  let type_of v = match List.assoc_opt v variables with Some ty -> ty | None -> DHole in
++  let pat, equalities, bound = rocq_constr_to_pat ~is_known ~type_of
++      ~variables_in_term:variables_in_hypothesis arg in
++  let checks = List.map (fun (ty, term, fresh) ->
++    S_Check (SrcNonrec (DTyCtr (ty_ctr_of_string "Coq.Init.Logic.eq",
++      [ty; term; DTyVar fresh])), true)) equalities in
++  pat, checks, bound
+ 
+ (* Helper: Check if variables are under the same constructor with mixed bound/unbound *)
++  )
++
+ let constrained_output_cache = Hashtbl.create 64
+ let clear_constrained_output_cache () = Hashtbl.reset constrained_output_cache
+ 
+@@ -206,14 +226,15 @@
+     let (matches, args', new_outputs) = split3 (List.map (fun arg -> 
+       let variables = variables_in_hypothesis arg in
+       match arg with
+-      | DCtr (ctr_name,_) when variables <> [] && List.for_all (fun v -> List.mem v output_vars) variables -> 
+-        let new_name = make_up_name_str ("v" ^ String.concat "_" (List.map var_to_string variables)) in
+-        let new_match = S_Match (new_name, rocq_constr_to_pat arg) in
+-        (Some new_match, DTyVar new_name, Some new_name)
+-      | DTyVar v when List.mem v output_vars -> (None, arg, Some v)
+-      | _ -> (None, arg, None)
++      | DCtr (ctr_name,_) when value_variables <> [] && List.for_all (fun v -> List.mem v output_vars) value_variables -> 
++        let new_name = make_up_name_str ("v" ^ String.concat "_" (List.map var_to_string value_variables)) in
++        let pat, checks, _ = constrained_pattern variables
++            (fun v -> not (List.mem v output_vars)) arg in
++        (S_Match (new_name, pat) :: checks, DTyVar new_name, Some new_name)
++      | DTyVar v when List.mem v output_vars -> ([], arg, Some v)
++      | _ -> ([], arg, None)
+       ) args) in
+-    (List.filter_map (fun x -> x) matches, DTyCtr (ind, args'), List.filter_map (fun x -> x) new_outputs)
++    (List.concat matches, DTyCtr (ind, args'), List.filter_map (fun x -> x) new_outputs)
+   | _ -> failwith @@ "Hypothesis is not a type constructor 4" ^ rocq_constr_to_string hyp
+ 
+ (* Helper: Normalize schedule by sorting unconstrained blocks *)
+@@ -221,7 +242,7 @@
+   let rec normalize steps u_block =
+     match steps with
+     | [] -> List.sort compare u_block
+-    | S_UC (v, src, ps) :: steps -> normalize steps (S_UC (v, src, ps) :: u_block)
++    | S_UC (v, src, ps, complete) :: steps -> normalize steps (S_UC (v, src, ps, complete) :: u_block)
+     | step :: steps -> List.sort compare u_block @ step :: normalize steps [] in
+   normalize steps []
+ 
+@@ -273,7 +294,7 @@
+     Option.map (fun args -> DTyCtr (relation, args)) (go 0 outputs inputs) in
+   match step with
+   | S_ST (outputs, SrcRec (_, inputs), _) -> rebuild (List.map fst outputs) inputs
+-  | S_Check (SrcRec (_, args), _) | S_UC (_, SrcRec (_, args), _) ->
++  | S_Check (SrcRec (_, args), _) | S_UC (_, SrcRec (_, args), _, _) ->
+     Some (DTyCtr (relation, args))
+   | _ -> None
+ 
+@@ -295,7 +316,7 @@
+         List.map (fun (_, h, polarity) ->
+           let src = if ds = D_Check && snd rec_call = [] then
+             (match h with
+-            | DTyCtr (ind, args) when ty_ctr_eq (fst rec_call) ind -> SrcRec (var_of_string "rec", args)
++            | DTyCtr (ind, args) when ty_ctr_eq (fst rec_call) ind -> SrcRec (fresh_name "qc_recursive_call", args)
+             | _ -> SrcNonrec h)
+           else SrcNonrec h in
+           S_Check (src, polarity)
+@@ -304,10 +325,10 @@
+         List.map (fun v ->
+           let ty = try List.assoc v variables with Not_found -> failwith "Var type not found" in
+           let src = match ty with
+-            | DTyCtr (ind, args) when ty_ctr_eq ind (fst rec_call) -> SrcRec (var_of_string "rec", args)
++            | DTyCtr (ind, args) when ty_ctr_eq ind (fst rec_call) -> SrcRec (fresh_name "qc_recursive_call", args)
+             | _ -> SrcNonrec ty
+           in
+-          S_UC (v, src, prod_sort)
++          S_UC (v, src, prod_sort, false)
+         ) vars
+       | PS_Produce (output_vars, (_, hyp, _)) ->
+         let (matches, hyp', new_outputs) = handle_constrained_outputs_advanced hyp output_vars in
+@@ -322,7 +343,7 @@
+           (match hyp' with
+           | DTyCtr (ind, args) ->
+             let input_args = List.filteri (fun i _ -> not (List.mem i (snd rec_call))) args in
+-            SrcRec (var_of_string "rec", input_args)
++            SrcRec (fresh_name "qc_recursive_call", input_args)
+           | _ -> SrcNonrec hyp')
+         else SrcNonrec hyp' in
+         let step = S_ST (typed_outputs, src, prod_sort) in
+@@ -333,7 +354,128 @@
+         [step] @ matches
+     ) pre_steps
+ 
++(* One constructor, one plan. This path deliberately has no permutation,
++   grouping, scoring, candidate stream, or schedule normalization. Synthetic
++   input generation belongs to the current premise; a later premise is never
++   executed to obtain an earlier premise's inputs. *)
++let source_order_schedule ~label
++    (variables : (var * rocq_type) list) (hypotheses : rocq_constr list)
++    (fixed : var list) (rec_call : ty_ctr * int list) (ds : derive_sort)
++    : schedule_step list =
++  with_local_names (List.fold_left rocq_identifiers
++    (Names.Id.Set.union (binder_identifiers variables) (Names.Id.Set.of_list fixed)) hypotheses) (fun () ->
++  let is_sort = function
++    | DTyCtr (c, _) -> List.exists (fun name -> ty_ctr_eq c (ty_ctr_of_string name))
++        ["Type"; "Set"; "Prop"]
++    | _ -> false in
++  let type_vars = List.filter_map (fun (v, ty) -> if is_sort ty then Some v else None) variables in
++  let prod_sort = match ds with D_Check | D_Enum -> PS_E | D_Gen | D_Thm -> PS_G in
++  let known = ref (VS.of_list fixed) in
++  let steps_rev = ref [] in
++  let mode = match ds with D_Gen -> "Gen" | D_Enum -> "Enum" | D_Check -> "Check" | D_Thm -> "Theorem" in
++  let tracing = match Sys.getenv_opt "QC_SOURCE_ORDER_TRACE" with
++    | Some ("1" | "true" | "yes") -> true | _ -> false in
++  let trace ordinal operation step =
++    if tracing then Feedback.msg_notice (Pp.str (Printf.sprintf
++      "[source-order] constructor=%s mode=%s ordinal=%d operation=%s %s"
++      label mode ordinal operation (schedule_step_to_string step))) in
++  let emit ordinal operation step =
++    trace ordinal operation step;
++    steps_rev := step :: !steps_rev in
++  let fail ordinal message = CErrors.user_err (Pp.str (Printf.sprintf
++    "QuickChick source-order constructor %s premise %d: %s" label ordinal message)) in
++  let rec ensure ordinal visiting v =
++    if VS.mem v !known then () else
++    if VS.mem v visiting then fail ordinal ("cyclic value-type dependency at " ^ var_to_string v)
++    else match List.assoc_opt v variables with
++    | None -> fail ordinal ("no typed binder for required input " ^ var_to_string v)
++    | Some ty when is_sort ty ->
++        fail ordinal ("static type input is not known: " ^ var_to_string v)
++    | Some ty ->
++        List.iter (ensure ordinal (VS.add v visiting)) (variables_in_hypothesis ty);
++        let converted = pre_to_schedule_advanced variables type_vars rec_call ds prod_sort
++            [PS_InstVars [v]] in
++        List.iter (emit ordinal "input") converted;
++        known := VS.add v !known in
++  let ensure_many ordinal vs =
++    (* The telescope is already dependency ordered. Its order, never a sort
++       of identifiers, is the tie-break for independent missing inputs. *)
++    List.iter (fun (v, _) -> if List.mem v vs then ensure ordinal VS.empty v) variables;
++    List.iter (ensure ordinal VS.empty) vs in
++  let all_known expr = List.for_all (fun v -> VS.mem v !known) (variables_in_hypothesis expr) in
++  let rec constructor_pattern = function
++    | DCtr (_, args) -> List.for_all (function DTyVar _ | DTyParam _ | DTyCtr _ -> true | p -> constructor_pattern p) args
++    | _ -> false in
++  let lower_equality ordinal hyp polarity =
++    let lower expr target =
++      if not (all_known expr) then false else match target with
++      | DTyVar v when not (VS.mem v !known) ->
++          emit ordinal "premise-let" (S_Let (v, expr)); known := VS.add v !known; true
++      | DCtr _ when constructor_pattern target ->
++          let pat, residuals, bound = constrained_pattern variables
++              (fun v -> VS.mem v !known) target in
++          let tmp = make_up_name_str "eq_scrutinee" in
++          emit ordinal "premise-let" (S_Let (tmp, expr));
++          emit ordinal "refinement" (S_Match (tmp, pat));
++          List.iter (emit ordinal "residual-check") residuals;
++          List.iter (fun v -> known := VS.add v !known) bound; true
++      | _ -> false in
++    match hyp with
++    | DTyCtr (rel, [_; lhs; rhs]) when polarity && (match locate_ind rel with Some ind -> ind = fst (Constr.destInd (eq_inductive ())) | None -> false) ->
++        lower lhs rhs || lower rhs lhs
++    | _ -> false in
++  List.iteri (fun ordinal raw_hyp ->
++    let hyp, polarity = hyp_polarity raw_hyp in
++    if not (lower_equality ordinal hyp polarity) then begin
++    let groups = match hyp with
++      | DTyCtr (_, args) -> List.map variables_in_hypothesis args
++      | _ -> [variables_in_hypothesis hyp] in
++    let cls = construct_hypothesis type_vars hyp groups polarity in
++    let all_vars = variables_in_hypothesis hyp in
++    if not polarity then ensure_many ordinal all_vars
++    else begin
++      ensure_many ordinal cls.always_bound;
++      (* Generating a value requires its type inputs first. If this fixes an
++         argument group, the remaining variables of that group become inputs.
++         Iterate only binding closure, never premise or mode alternatives. *)
++      let rec prepare () =
++        let before = !known in
++        List.iter (fun group ->
++          if List.exists (fun v -> VS.mem v !known && not (List.mem v type_vars)) group
++             || List.for_all (fun v -> List.mem v type_vars) group then
++            ensure_many ordinal group
++          else List.iter (fun v -> match List.assoc_opt v variables with
++            | Some ty -> ensure_many ordinal (variables_in_hypothesis ty)
++            | None -> fail ordinal ("no typed output binder for " ^ var_to_string v)) group
++        ) cls.potential_indices;
++        if not (VS.equal before !known) then prepare () in
++      prepare ()
++    end;
++    let outputs = if not polarity then [] else
++      List.concat cls.potential_indices
++      |> List.filter (fun v -> not (VS.mem v !known))
++      |> List.fold_left (fun acc v -> if List.mem v acc then acc else acc @ [v]) [] in
++    let output_set = VS.of_list outputs in
++    List.iter (fun v ->
++      if not (VS.mem v !known || VS.mem v output_set) then
++        fail ordinal ("unbound premise input " ^ var_to_string v)) all_vars;
++    let pre = if outputs = [] then PS_Checks [ordinal, hyp, polarity]
++      else PS_Produce (outputs, (ordinal, hyp, polarity)) in
++    let converted = pre_to_schedule_advanced variables type_vars rec_call ds prod_sort [pre] in
++    (match converted with
++     | [] -> fail ordinal "empty premise operation"
++     | first :: after ->
++         emit ordinal (if outputs = [] then "premise-check" else "premise-produce") first;
++         List.iter (emit ordinal "refinement") after);
++    known := VS.union !known output_set
++    end
++  ) hypotheses;
++  List.iter (fun (v, _) -> ensure (-1) VS.empty v) variables;
++  List.rev !steps_rev
++
+ (* Helper: Memoization map type for environment states *)
++  )
++
+ let process_choice_helper ?(eager_checks=true) (idx : int)
+                          (hyp : rocq_constr)
+                          (polarity : bool)
+--- a/plugin/scheduleSelection.ml.cppo
++++ b/plugin/scheduleSelection.ml.cppo
+@@ -35,29 +35,69 @@
+   let result_vars = List.map (fun p -> (p, dtype)) params @ get_result_vars [] result_typ in
+   result_vars
+ 
+-(* Helper names are identifiers, so a relation named M.R from another module
+-   appears in them as M_R. That is not reversible, so the relation of each
+-   name is recorded. *)
+-let schedule_relations : (string, ty_ctr) Hashtbl.t = Hashtbl.create 17
+-
+-let schedule_name class_name ind_name mode =
+-  let relation = String.map (fun c -> if c = '.' then '_' else c) (ty_ctr_to_string ind_name) in
+-  let name = Printf.sprintf "%s_%s_%s" class_name relation mode in
+-  Hashtbl.replace schedule_relations name ind_name;
+-  name
+-
+-(* The name of a mode's helper, such as GenSizedSuchThat_R_IO. *)
+-let mode_schedule_name ind_name result_vars output_idxs ds opt =
+-  let modestring = String.init (List.length result_vars)
+-    (fun i -> if List.mem i output_idxs then 'O' else 'I') in
+-  let typeclass_name = match ds, opt with
++(* Graph/source keys are interned from kernel identity and the entire mode.
++   Never parse a printable helper name back into a relation. In particular,
++   shortest qualids and dot-to-underscore display names are not injective. *)
++module ModeIdentityMap = Map.Make(struct
++  type t = Names.inductive * int list * derive_sort * bool
++  let compare (i, outputs, sort, constrained) (j, outputs', sort', constrained') =
++    let c = Names.Ind.CanOrd.compare i j in
++    if c <> 0 then c else
++    Stdlib.compare (outputs, sort, constrained) (outputs', sort', constrained')
++end)
++
++let mode_identities = ref ModeIdentityMap.empty
++let mode_metadata : (string, ty_ctr * int list * derive_sort * bool) Hashtbl.t = Hashtbl.create 17
++let next_mode_identity = ref 0
++
++let schedule_name ind_name output_idxs ds opt =
++  let reference = Nametab.locate ind_name in
++  let ind = match reference with
++    | Names.GlobRef.IndRef ind -> ind
++    | _ -> CErrors.user_err (str "QuickChick mode identity requires an inductive relation") in
++  let output_idxs = List.sort_uniq Int.compare output_idxs in
++  let key = ind, output_idxs, ds, opt in
++  match ModeIdentityMap.find_opt key !mode_identities with
++  | Some name -> name
++  | None ->
++      let name = Printf.sprintf "qc_mode_identity_%d" !next_mode_identity in
++      incr next_mode_identity;
++      let relation = Libnames.qualid_of_path (Nametab.path_of_global reference) in
++      mode_identities := ModeIdentityMap.add key name !mode_identities;
++      Hashtbl.add mode_metadata name (relation, output_idxs, ds, opt);
++      name
++
++let schedule_mode name =
++  (* The built-in equality schedule is a sentinel, not an emitted mode. *)
++  if name = "theorem" then ty_ctr_of_string "theorem", [], D_Thm, true
++  else if name = "DecOpt_eq_III" then ty_ctr_of_string "Coq.Init.Logic.eq", [], D_Check, true
++  else match Hashtbl.find_opt mode_metadata name with
++    | Some mode -> mode
++    | None -> CErrors.anomaly (str ("Unknown QuickChick mode identity: " ^ name))
++
++(* Declaration names are allocated separately, at the publication boundary.
++   Keeping the old display convention is safe here: fresh_name reserves every
++   candidate before another distinct mode can request the same spelling. *)
++let schedule_declaration_base name =
++  if name = "theorem" then "theorem" else
++  let ind_name, outputs, ds, constrained = schedule_mode name in
++  let shown = Nametab.shortest_qualid_of_global Names.Id.Set.empty (Nametab.locate ind_name) in
++  let relation = String.map (fun c -> if c = '.' then '_' else c) (ty_ctr_to_string shown) in
++  let _, params, _, arity = ty_ctr_to_rocq_relation ind_name in
++  let rec argument_count = function
++    | DProd (_, body) | DArrow (_, body) -> 1 + argument_count body
++    | _ -> 0 in
++  let argc = List.length params + argument_count arity in
++  let mode = String.init argc (fun i -> if List.mem i outputs then 'O' else 'I') in
++  let cls = match ds, constrained with
+     | D_Check, _ -> "DecOpt"
+-    | D_Thm, _ -> failwith "Inductives cannot make theorems"
+-    | D_Gen, false -> "GenSized"
+-    | D_Gen, true -> "GenSizedSuchThat"
+-    | D_Enum, false -> "EnumSized"
+-    | D_Enum, true -> "EnumSizedSuchThat" in
+-  schedule_name typeclass_name ind_name modestring
++    | D_Gen, false -> "GenSized" | D_Gen, true -> "GenSizedSuchThat"
++    | D_Enum, false -> "EnumSized" | D_Enum, true -> "EnumSizedSuchThat"
++    | D_Thm, _ -> "Theorem" in
++  Printf.sprintf "%s_%s_%s" cls relation mode
++
++let mode_schedule_name ind_name _result_vars output_idxs ds opt =
++  schedule_name ind_name output_idxs ds opt
+ 
+ (* The grade a mode has while it is being derived. *)
+ let initial_mode_grade ds opt = match ds with
+@@ -66,7 +106,7 @@
+ 
+ let schedule_is_recursive ((steps, _), _, _, _, _) =
+   List.exists (function
+-    | S_UC (_, SrcRec _, _) | S_ST (_, SrcRec _, _) | S_Check (SrcRec _, _) -> true
++    | S_UC (_, SrcRec _, _, _) | S_ST (_, SrcRec _, _) | S_Check (SrcRec _, _) -> true
+     | _ -> false) steps
+ 
+ (* A mode's overall grade from its constructors' grades: the best grade among
+@@ -216,8 +256,8 @@
+     | None -> assert false in
+   let step_density (step : schedule_step) ds : rule_density =
+     match step with
+-    | S_UC (_, SrcNonrec (DTyParam _), _) -> fixed step ds
+-    | S_UC (_, SrcNonrec ty, ps) ->
++    | S_UC (_, SrcNonrec (DTyParam _), _, _) -> fixed step ds
++    | S_UC (_, SrcNonrec ty, ps, _) ->
+       (if ds <> D_Thm || ps <> PS_G || not (has_theorem_generator ty) then
+          ignore (best_inductive_schedule_from_instance ty [] (producer_sort_to_derive_sort ps) false);
+       fixed step ds)
+@@ -242,10 +282,10 @@
+       else snd (inductive_best_valid_schedule (ty_ctr_to_rocq_relation ind) output_indices (producer_sort_to_derive_sort ps) true)
+     | S_ST (_, SrcNonrec _, _) -> failwith "is_schedule_valid: Nonrecursive source should have DTyCtr at toplevel" 
+     | S_ST (_, SrcMutrec _, _)
+-    | S_UC (_,SrcMutrec _, _)
++    | S_UC (_,SrcMutrec _, _, _)
+     | S_Check (SrcMutrec _, _) -> failwith "is_schedule_valid: Mutually recursive source should not be used at density calculation time, but inserted later."
+     | S_ST (_, SrcDef _, _)
+-    | S_UC (_,SrcDef _, _)
++    | S_UC (_,SrcDef _, _, _)
+     | S_Check (SrcDef _, _) -> failwith "is_schedule_valid: Defined source should not be used at density calculation time, but inserted later."
+     | _ -> fixed step ds
+   in
+@@ -533,7 +573,7 @@
+       (* A free generation of a type without a generator or enumerator
+          instance cannot be compiled. *)
+       let available (steps, _) = List.for_all (fun (step, _) -> match step with
+-        | S_UC (_, SrcNonrec ty, ps) ->
++        | S_UC (_, SrcNonrec ty, ps, _) ->
+           has_schedule_instance ty [] (producer_sort_to_derive_sort ps) false
+         | _ -> true) steps in
+       let scored = List.filter (fun (_, schedule, _, _) -> available schedule) scored in
+@@ -633,6 +673,67 @@
+      grade_memo := grade_memo_after);
+   fst ctr, Option.map (fun chosen -> chosen, constructor_inputs) selected, budget
+ 
++(* Dependency discovery is independent of score evaluation. Preserve the
++   requested execution order while recursively deriving missing modes; all
++   those requests return through inductive_best_valid_schedule below. *)
++and ensure_source_order_dependencies ds ((steps, sort) : schedule) =
++  List.iter (function
++    | S_UC (_, SrcNonrec (DTyParam _), _, _) -> ()
++    | S_UC (_, SrcNonrec ty, ps, _) ->
++        if ds <> D_Thm || ps <> PS_G || not (has_theorem_generator ty) then
++          ignore (best_inductive_schedule_from_instance ty [] (producer_sort_to_derive_sort ps) false)
++    | S_Check (SrcNonrec (DTyCtr (rel, _) as ty), _) when is_equality_relation rel ->
++        require_equality_instance ty
++    | S_Check (SrcNonrec ty, _) ->
++        ignore (best_inductive_schedule_from_instance ty [] D_Check true)
++    | S_ST (output_var_tys, SrcNonrec (DTyCtr (ind, args) as ty), ps) ->
++        let outputs = List.map fst output_var_tys in
++        let output_indices = filter_mapi (fun i arg ->
++          if List.exists (fun v -> List.mem v outputs) (variables_in_hypothesis arg)
++          then Some i else None) args in
++        if not (has_schedule_instance ty outputs (producer_sort_to_derive_sort ps) true) then
++          ignore (inductive_best_valid_schedule (ty_ctr_to_rocq_relation ind)
++            output_indices (producer_sort_to_derive_sort ps) true)
++    | S_ST (_, SrcNonrec ty, _) ->
++        raise (Unavailable_mode ("source-order producer " ^ rocq_constr_to_string ty))
++    | S_Match _ | S_Let _ | S_UC _ | S_ST _ | S_Check _ -> ()) steps;
++  match sort with
++  | TheoremSchedule (DTyCtr (rel, _) as ty, true) when is_equality_relation rel ->
++      require_equality_instance ty
++  | TheoremSchedule (ty, true) ->
++      ignore (best_inductive_schedule_from_instance ty [] D_Check true)
++  | _ -> ()
++
++and constructor_source_order_schedule ind_name ((ctr_name, original_type) : rocq_ctr)
++    result_vars output_vars ds opt =
++  let typ = if opt then original_type else arrows_to_products original_type in
++  let constructor_vars, hypotheses, _ = type_info typ in
++  List.iter (function
++    | DProd _ | DArrow _ | DLambda _ | DNot (DProd _ | DArrow _ | DLambda _) ->
++        CErrors.user_err (str ("QuickChick source-order constructor " ^ constructor_to_string ctr_name
++          ^ ": quantified or implication premises need a supplied operation."))
++    | _ -> ()) hypotheses;
++  let known_inputs = List.map fst !schedule_inputs in
++  let constructor_inputs = List.filter_map (fun (name, ty) ->
++    if List.mem name known_inputs then None
++    else Some (name, product_free_rocq_type_to_mexp ty)) constructor_vars in
++  with_schedule_inputs (!schedule_inputs @ constructor_inputs) (fun () ->
++    match UnifyQC.type_to_schedules ~source_order:true typ (Some ind_name) (Some ctr_name)
++        result_vars output_vars ds opt with
++    | [((steps, sort), matches, eqs)] ->
++        (* Conclusion matching and its equalities are a preparation phase,
++           separate from the original constructor premises. *)
++        let prelude = List.map (fun (v, p) -> S_Match (v, p)) matches
++          @ List.map check_eq eqs in
++        let schedule = prelude @ steps, sort in
++        ensure_source_order_dependencies ds schedule;
++        (* This conservative legacy annotation keeps downstream metadata
++           compatible. It is never used to select or reorder a plan. *)
++        ctr_name,
++          Some ((0, schedule, initial_mode_grade ds opt), constructor_inputs), None
++    | _ -> CErrors.user_err (str ("QuickChick source-order expected one plan for "
++        ^ constructor_to_string ctr_name)))
++
+ and inductive_best_valid_schedule (rel : rocq_relation) (output_idxs : int list) (ds : derive_sort) (opt : bool) : inductive_schedule * rule_density =
+   let (ind_name, params, ctrs, result_typ) = rel in
+   let memo_key = (ind_name, output_idxs, ds, opt) in
+@@ -680,7 +781,7 @@
+   mode_memo := InductiveScheduleKeyMap.add (ind_name, output_idxs, ds, opt) (ModeInProgress ((schedule_name,[],parameters_classes,[],[]), init_density)) !mode_memo;
+ 
+   let constructor_schedules_with_density = List.filter_map (fun ctr ->
+-    match constructor_best_valid_schedule ind_name ctr result_vars output_vars ds opt with
++    match constructor_source_order_schedule ind_name ctr result_vars output_vars ds opt with
+     | (ctr_name, None, _) -> raise (Unavailable_mode (constructor_to_string ctr_name))
+     | (ctr_name, Some ((i, schd, density), binders), budget) ->
+       let weight = match Weightmap.find_weight (constructor_to_string ctr_name) with
+@@ -690,8 +791,6 @@
+       Some ((schd, [], binders, weight, Some (constructor_to_string ctr_name)), (ctr_name, density), (ctr_name, budget))) ctrs in
+ 
+   let constructor_schedules = List.map (fun (s, _, _) -> s) constructor_schedules_with_density in
+-  let densities = List.map (fun (_, d, _) -> d) constructor_schedules_with_density in
+-  let budget_scores = List.map (fun (_, _, b) -> b) constructor_schedules_with_density in
+ 
+   let is_recursive = schedule_is_recursive in
+ 
+@@ -706,16 +805,13 @@
+     (schedule_name, result_vars_mexps, parameters_classes, recursive, nonrecursive)
+   in
+ 
+-  let covered_patterns, overall_density = coverage_grade rel output_idxs ds densities in
++  (* No constructor or relation scoring on the source-order path. *)
++  let overall_density = initial_mode_grade ds opt in
+ 
+   let cycle_independent = !lowest_provisional_read >= depth in
+   if not cycle_independent then
+     cycle_low := InductiveScheduleKeyMap.add memo_key !lowest_provisional_read !cycle_low;
+-  (* Specimen's inductive score: combine, over coverage leaves, the best
+-     score among the leaf's constructors; an uncovered leaf scores Partial. *)
+-  if cardinality_ranking () then record_cardinality_count ind_name output_idxs ds ctrs constructor_schedules;
+-  let budget_score = relation_score ~grade:grade_schedule rel output_idxs ds opt result_vars
+-    constructor_schedules densities budget_scores covered_patterns in
++  let budget_score = None in
+   mode_memo := InductiveScheduleKeyMap.add (ind_name, output_idxs, ds, opt) (ModeDone ((inductive_schedule, overall_density), cycle_independent, budget_score)) !mode_memo;
+   Error.msg_debug (str (Printf.sprintf "%s: %s Done, Density: %s, cycle-independent: %b\n" (schedule_name) (String.concat ", " (List.map string_of_int output_idxs)) (density_to_string overall_density) cycle_independent));
+   if cycle_independent then
+--- a/plugin/scoringView.ml
++++ b/plugin/scoringView.ml
+@@ -156,7 +156,7 @@
+ 
+ let step_variables = function
+   | S_Check (source, _) -> source_variables source
+-  | S_UC (name, source, _) -> name :: source_variables source
++  | S_UC (name, source, _, _) -> name :: source_variables source
+   | S_ST (outputs, source, _) ->
+     List.map fst outputs @ List.concat_map (fun (_, typ) -> free_vars_term typ) outputs
+     @ source_variables source
+@@ -197,7 +197,7 @@
+   match step with
+   | S_Check (src, positive) ->
+     let* src = source ~outputs:[] src in Ok (CheckStep (src, positive))
+-  | S_UC (name, src, mode) ->
++  | S_UC (name, src, mode, _) ->
+     let* id = local_id scope name in
+     let* src_view = source ~outputs:[name] src in
+     let* typ = match src with
+--- a/plugin/tactic_quickchick.mlg.cppo
++++ b/plugin/tactic_quickchick.mlg.cppo
+@@ -127,8 +127,7 @@
+   fst (List.fold_left close (goal, Termops.collect_vars sigma goal)
+          (EConstr.named_context env))
+ 
+-(* Print every theorem candidate for the goal, best first, numbered as
+-   [quickchick n i] numbers them. Nothing is derived or declared. *)
++(* Print the single source-order theorem plan as index zero. *)
+ let quickchick_schedules =
+   Proofview.Goal.enter_one begin fun gl ->
+     let e = Proofview.Goal.env gl in
+@@ -148,7 +147,7 @@
+           str (Printf.sprintf "%d (%s):" i (theorem_score_to_string score)) ++ fnl () ++
+           str ("  " ^ String.concat "\n  "
+             (String.split_on_char '\n' (String.trim (GenericLib.schedule_to_string schedule)))) ++ fnl () in
+-        Feedback.msg_notice (str (Printf.sprintf "%d theorem schedule%s, best first; run one with quickchick <size> <index>:"
++        Feedback.msg_notice (str (Printf.sprintf "%d theorem schedule%s in source order; run with quickchick <size> 0:"
+             (List.length ranked) (if List.length ranked = 1 then "" else "s")) ++ fnl () ++
+           prlist_with_sep fnl (fun x -> x) (List.mapi entry ranked)));
+     Proofview.tclUNIT ()
+@@ -175,7 +174,7 @@
+         rocq_relation_memo := TyCtrMap.empty;
+ 
+ 
+-        (* Index i needs only the i+1 best schedules. *)
++        (* The deterministic interface has only index zero. *)
+         let theorem_schedules = all_theorem_schedules ~keep:(idx + 1) dt in
+ 
+         let selected_schedule = 
+--- a/plugin/test_budget_aware_score.ml
++++ b/plugin/test_budget_aware_score.ml
+@@ -182,7 +182,7 @@
+   check "type-parameter" (0, 3, 0, 1, 1, 1) (context ["T"]) gen_key
+     [N.S_Check (src "Rel" [N.DTyParam (v "T"); variable "x"], true)];
+   check "checker-arbitrary" (0, 0, 1, 1, 0, 0) (context []) check_key
+-    [N.S_UC (v "y", src "Nat" [], N.PS_E)];
++    [N.S_UC (v "y", src "Nat" [], N.PS_E, false)];
+   check "checker-dependency" (0, 3, 5, 1, 0, 0) (context []) check_key
+     [N.S_ST ([v "y", relation "Nat" []], src "Dep" [variable "y"], N.PS_E)];
+   check "generator-dependency" (0, 1, 0, 1, 0, 0) (context []) gen_key
+@@ -193,17 +193,17 @@
+   check "same-relation" (0, 1, 0, 2, 0, 0) (context []) gen_key
+     [N.S_ST ([v "y", relation "Nat" []], src "Root" [variable "y"], N.PS_G)];
+   check "loose-pinned" (1, 3, 0, 1, 0, 1) (context []) gen_key
+-    [N.S_UC (v "v", src "Nat" [], N.PS_G);
++    [N.S_UC (v "v", src "Nat" [], N.PS_G, false);
+      N.S_Check (src "Pinned" [variable "v"], true)];
+   check "loose-two-pins" (1, 3, 0, 1, 0, 2) (context []) gen_key
+-    [N.S_UC (v "v", src "Nat" [], N.PS_G);
++    [N.S_UC (v "v", src "Nat" [], N.PS_G, false);
+      N.S_Check (src "Pinned" [variable "v"], true);
+      N.S_Check (src "Pinned" [variable "v"], true)];
+   check "finite-producer" (0, 1, 0, 1, 0, 0) (context []) gen_key
+     [N.S_ST ([v "v", relation "Nat" []],
+        src "Pinned" [variable "v"], N.PS_G)];
+   let loose = match B.score_schedule (context []) gen_key
+-    [N.S_UC (v "v", src "Nat" [], N.PS_G);
++    [N.S_UC (v "v", src "Nat" [], N.PS_G, false);
+      N.S_Check (src "Pinned" [variable "v"], true)] with
+     | Ok score -> score | Error message -> failwith message in
+   let finite = match B.score_schedule (context []) gen_key
+@@ -222,3 +222,55 @@
+     { B.empty with selectivity = 0; fabrication = 5 }
+     { B.empty with selectivity = 1 } < 0);
+   assert (tuple (B.best_of []) = (0, 1, 0, 0, 0, 0))
++
++(* Scheduling dependency collection must agree with the complete scoped IR,
++   including propositions embedded in computational constructor arguments. *)
++let () =
++  let module R = Quickchick_plugin.RocqRelation in
++  let module C = Quickchick_plugin.ScheduleCode in
++  let v = R.var_of_string in
++  let x = v "free_x" and y = v "free_y" and z = v "free_z" in
++  let var x = R.DTyVar x in
++  let app a b = R.DApp (a, [b]) in
++  let nat = R.DTyCtr (R.ty_ctr_of_string "nat", []) in
++  let check term expected =
++    assert (List.sort_uniq Stdlib.compare (C.variables_in_hypothesis term) =
++      List.sort_uniq Stdlib.compare expected) in
++  check (var x) [x];
++  check (R.DTyParam x) [];
++  check R.DHole [];
++  check nat [];
++  check (R.DNot (var x)) [x];
++  check (R.DNot (R.DNot (var x))) [x];
++  check (R.DCtr (R.constructor_of_string "pack", [R.DNot (var x)])) [x];
++  check (R.DTyCtr (R.ty_ctr_of_string "P", [R.DNot (var x)])) [x];
++  check (app (var x) (R.DNot (var y))) [x; y];
++  check (R.DArrow (R.DNot (var x), R.DNot (var y))) [x; y];
++  check (R.DLambda (x, nat, R.DNot (var x))) [];
++  check (R.DProd ((x, nat), R.DNot (var x))) [];
++  check (R.DLambda (x, var x, R.DNot (var x))) [x];
++  check (R.DProd ((x, var y), R.DNot (app (var x) (var z)))) [y; z];
++  check (R.DLambda (x, nat, R.DLambda (y, var x,
++    R.DNot (app (var y) (var z))))) [z];
++  check (R.DMatch (var x, [R.PVar x, R.DNot (var x)])) [x];
++  check (R.DMatch (var z, [R.PVar x, R.DNot (app (var x) (var y))])) [y; z];
++  check (R.DMatch (nat, [R.PCtr (R.constructor_of_string "Some", [R.PVar x]),
++    R.DNot (app (var x) (var y))])) [y];
++  check (R.DMatch (nat, [R.PVar x, var x; R.PWild, R.DNot (var x)])) [x];
++  check (app (var x) (var x)) [x];
++  print_endline "scoped-dependencies:20 cases,all IR forms,negation,binder domains,branch scope PASS"
++
++let () =
++  let module R = Quickchick_plugin.RocqRelation in
++  let module S = Quickchick_plugin.ScheduleSearch in
++  let x = R.var_of_string "input_x" in
++  let variable = R.DTyVar x in
++  let computed = [R.DNot variable; R.DArrow (variable, variable);
++    R.DProd ((x, variable), variable); R.DLambda (x, variable, variable);
++    R.DApp (variable, []); R.DMatch (variable, [])] in
++  List.iter (fun body ->
++    assert (S.contains_function_call body);
++    assert (S.contains_function_call (R.DCtr (R.constructor_of_string "pack", [body])))) computed;
++  assert (not (S.contains_function_call variable));
++  assert (not (S.contains_function_call (R.DCtr (R.constructor_of_string "Some", [variable]))));
++  print_endline "computed-inputs:logical forms and nested constructor fields require inputs PASS"
+--- a/plugin/test_dep_ordering.ml
++++ b/plugin/test_dep_ordering.ml
+@@ -34,7 +34,7 @@
+       { acc with checks = acc.checks + 1; length = acc.length + 1 }
+     | NGL.S_ST (_, _, _) -> 
+       { acc with length = acc.length + 1 }
+-    | NGL.S_UC (_, _, _) -> 
++    | NGL.S_UC (_, _, _, _) -> 
+       { acc with unconstrained = acc.unconstrained + 1; length = acc.length + 1 }
+     | NGL.S_Match (_, _) -> 
+       { acc with length = acc.length + 1 }
+--- a/plugin/test_grouped_score.ml
++++ b/plugin/test_grouped_score.ml
+@@ -118,12 +118,12 @@
+ let group_steps tag shape =
+   let x = "x" ^ tag and y = "y" ^ tag in
+   match shape with
+-  | 0 -> [N.S_UC (v x, N.SrcNonrec nat, N.PS_G);
++  | 0 -> [N.S_UC (v x, N.SrcNonrec nat, N.PS_G, false);
+           N.S_Check (N.SrcNonrec (rel "Pinned" [var x]), true)]
+   | 1 -> [N.S_ST ([v x, nat], N.SrcNonrec (rel "Pinned" [var x]), N.PS_G)]
+   | 2 -> [N.S_ST ([v x, nat], N.SrcNonrec (rel "Dep" [var x; var "input"]), N.PS_G);
+           N.S_Check (N.SrcNonrec (rel "Other" [var x; var "input"]), true)]
+-  | 3 -> [N.S_UC (v y, N.SrcNonrec nat, N.PS_G);
++  | 3 -> [N.S_UC (v y, N.SrcNonrec nat, N.PS_G, false);
+           N.S_ST ([v x, nat], N.SrcNonrec (rel "Dep" [var x; var y]), N.PS_G);
+           N.S_Check (N.SrcNonrec (rel "Pinned" [var y]), true)]
+   | _ -> [N.S_ST ([v x, nat], N.SrcRec (v "rec", [var x]), N.PS_G);
+--- a/plugin/test_prefix_search.ml
++++ b/plugin/test_prefix_search.ml
+@@ -33,7 +33,7 @@
+       Option.map (fun name -> (name, [])) (name_of_source source)
+     | _ -> None) schedule |> List.sort compare in
+   let unconstrained = List.filter_map (function
+-    | N.S_UC (var, _, _) -> Some (N.var_to_string var)
++    | N.S_UC (var, _, _, _) -> Some (N.var_to_string var)
+     | _ -> None) schedule |> List.sort compare in
+   relation_modes, unconstrained
+ 
+@@ -81,7 +81,7 @@
+     | [] -> 0
+     | step :: rest ->
+       let source, added = match step with
+-        | N.S_UC (var, src, _) -> Some src, [var]
++        | N.S_UC (var, src, _, _) -> Some src, [var]
+         | N.S_ST (outputs, src, _) -> Some src, List.map fst outputs
+         | N.S_Check (src, _) -> Some src, []
+         | N.S_Match (_, pat) -> None, N.pat_vars pat
+@@ -119,7 +119,7 @@
+   let remaining = List.filter (fun (name, _) ->
+     not (List.mem name processed)) footprints in
+   let bound = List.concat_map (function
+-    | N.S_UC (var, _, _) -> [N.var_to_string var]
++    | N.S_UC (var, _, _, _) -> [N.var_to_string var]
+     | N.S_ST (outputs, _, _) ->
+       List.map (fun (var, _) -> N.var_to_string var) outputs
+     | N.S_Match (_, pat) -> List.map N.var_to_string (N.pat_vars pat)
+@@ -234,8 +234,8 @@
+     | N.SrcDef (name, args) ->
+       N.SrcDef (rename name, List.map rename_term args) in
+   List.map (function
+-    | N.S_UC (name, source, sort) ->
+-      N.S_UC (rename name, rename_source source, sort)
++    | N.S_UC (name, source, sort, complete) ->
++      N.S_UC (rename name, rename_source source, sort, complete)
+     | N.S_ST (outputs, source, sort) ->
+       N.S_ST (List.map (fun (name, ty) -> rename name, rename_term ty) outputs,
+         rename_source source, sort)
+@@ -512,7 +512,7 @@
+   (* Variables bound by committed steps stay bound; their occurrences in fully
+      bound arguments of remaining hypotheses are counted by every completion. *)
+   let step_bound schedule = List.concat_map (function
+-    | N.S_UC (var, _, _) | N.S_Let (var, _) -> [var]
++    | N.S_UC (var, _, _, _) | N.S_Let (var, _) -> [var]
+     | N.S_ST (outputs, _, _) -> List.map fst outputs
+     | N.S_Match (_, pat) -> N.pat_vars pat
+     | N.S_Check _ -> []) schedule in
+--- a/plugin/unifyQC.ml.cppo
++++ b/plugin/unifyQC.ml.cppo
+@@ -383,7 +383,7 @@
+ let correct_variables_with cv (scd : schedule_step list) : schedule_step list =
+   List.map (function
+     | S_Match (u, p) -> S_Match (cv u, correct_pat_with cv p)
+-    | S_UC (u, src, dst) -> S_UC (cv u, correct_src_with cv src, dst)
++    | S_UC (u, src, dst, complete) -> S_UC (cv u, correct_src_with cv src, dst, complete)
+     | S_ST (uts, src, dst) ->
+       S_ST (List.map (fun (v,t) -> cv v, t) uts, correct_src_with cv src, dst)
+     | S_Check (src,pol) -> S_Check (correct_src_with cv src, pol)
+@@ -396,7 +396,7 @@
+     | Some r -> r
+     | None -> let r = correct_var umap v in Hashtbl.add resolved v r; r
+ 
+-let type_to_schedules ?on_prepared ?select_groups ?on_prefix ?on_prefix_with_floor
++let type_to_schedules ?(source_order=false) ?on_prepared ?select_groups ?on_prefix ?on_prefix_with_floor
+     ?should_prune_prefix ?should_prune_prefix_with_floor
+     (typ : rocq_constr) (ind_name : ty_ctr option) (ctr_name : ty_ctr option)
+     (result_vars : (var * rocq_constr) list) (output_vars : var list)
+@@ -498,7 +498,21 @@
+        let select_groups = Option.map (fun select groups ->
+          select (List.map (List.map (fun steps ->
+            correct_variables_with resolve steps, sort)) groups)) select_groups in
+-       let schedules = match on_prefix, on_prefix_with_floor,
++       let schedules = if source_order then begin
++         (* Alias identity must be settled before deciding which premise owns
++            an output; post-planning renaming can produce the same variable
++            twice. Preserve the first telescope occurrence and rename types. *)
++         let variables = List.fold_left (fun acc (v, ty) ->
++           let v = resolve v in
++           if List.mem_assoc v acc then acc
++           else acc @ [v, correct_rocq_constr_with resolve ty]) [] vars in
++         let hypotheses = List.map (correct_rocq_constr_with resolve) hyps in
++         let fixed = List.map resolve fixed_vars in
++         let label = match ctr_name with
++           | Some name -> constructor_to_string name
++           | None -> "theorem" in
++         [source_order_schedule ~label variables hypotheses fixed (rec_name, output_indices) ds]
++       end else match on_prefix, on_prefix_with_floor,
+          should_prune_prefix, should_prune_prefix_with_floor with
+          | None, None, None, None ->
+            possible_schedules ~canon:resolve ?select_groups
+--- a/plugin/unifyQC.mli.cppo
++++ b/plugin/unifyQC.mli.cppo
+@@ -35,6 +35,7 @@
+     schedules, after unification renaming, and selects index combinations.
+     It is used only when no prefix callback is supplied. *)
+ val type_to_schedules :
++            ?source_order:bool ->
+             ?on_prepared:(GenericLib.var list -> unit) ->
+             ?select_groups:(GenericLib.schedule list list -> int list list) ->
+             ?on_prefix:((int * GenericLib.var list list) list -> bool ->
+--- a/src/Show.v
++++ b/src/Show.v
+@@ -350,6 +350,6 @@
+ End ShowFunctions.
+ 
+ (* Extraction will map this to something that additionally prints stuff *)
+-Definition trace {A : Type} (s : string) (a : A) : A := a.
++Polymorphic Definition trace {A : Type} (s : string) (a : A) : A := a.
+ Definition deprecate {A : Type} (old new: string) (a : A) : A :=
+   trace ("Deprecated function: " ++ old ++ ". Use " ++ new ++ " instead.") a.
